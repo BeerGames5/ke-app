@@ -1,0 +1,36 @@
+#!/bin/sh
+# Init-script voor ke-bridge (Creality OS / busybox).
+# Installeren: cp S99ke_bridge /etc/init.d/ && chmod +x /etc/init.d/S99ke_bridge
+
+NAME=ke-bridge
+DIR=/usr/data/ke-bridge
+PY=/usr/bin/python3
+PIDFILE=/var/run/$NAME.pid
+
+start() {
+    if [ ! -f "$DIR/config.json" ]; then
+        echo "$NAME: $DIR/config.json ontbreekt" >&2
+        return 1
+    fi
+    echo "Starting $NAME"
+    start-stop-daemon -S -b -m -p "$PIDFILE" -x "$PY" -- "$DIR/ke_bridge.py" -c "$DIR/config.json"
+}
+
+stop() {
+    echo "Stopping $NAME"
+    start-stop-daemon -K -q -p "$PIDFILE" 2>/dev/null
+    rm -f "$PIDFILE"
+}
+
+case "$1" in
+    start) start ;;
+    stop) stop ;;
+    restart|reload) stop; sleep 1; start ;;
+    status)
+        if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+            echo "$NAME draait (pid $(cat "$PIDFILE"))"
+        else
+            echo "$NAME draait niet"; exit 1
+        fi ;;
+    *) echo "Gebruik: $0 {start|stop|restart|status}"; exit 1 ;;
+esac

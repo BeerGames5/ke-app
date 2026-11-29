@@ -1,0 +1,8 @@
+{
+  "relay_url": "https://ke-relay.JOUWNAAM.workers.dev",
+  "printer_key": "HIER-DE-PRINTER_KEY-UIT-CLOUDFLARE",
+  "moonraker_url": "ws://127.0.0.1:7125/websocket",
+  "snapshot_url": "",
+  "cam_fps": 2,
+  "log_file": "/usr/data/printer_data/logs/ke-bridge.log"
+}

@@ -1,0 +1,20 @@
+name = "ke-relay"
+main = "src/index.js"
+compatibility_date = "2025-09-01"
+
+[[durable_objects.bindings]]
+name = "HUB"
+class_name = "Hub"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Hub"]
+
+[vars]
+# Websites die met de relay mogen praten (komma-gescheiden).
+ALLOWED_ORIGINS = "https://beergames5.github.io,http://localhost:8080,http://127.0.0.1:8080"
+
+# Geheimen (NIET hier invullen, maar met `npx wrangler secret put <NAAM>`):
+#   APP_PASSWORD  - wachtwoord waarmee je inlogt in de app
+#   TOKEN_SECRET  - lange willekeurige string om login-tokens te ondertekenen
+#   PRINTER_KEY   - lange willekeurige string die ke-bridge op de printer gebruikt

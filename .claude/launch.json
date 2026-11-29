@@ -1,0 +1,8 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    { "name": "web", "runtimeExecutable": "node", "runtimeArgs": ["tools/serve-web.mjs"], "port": 8080 },
+    { "name": "relay", "runtimeExecutable": "npx", "runtimeArgs": ["--prefix", "relay", "wrangler", "dev", "--config", "relay/wrangler.toml", "--ip", "0.0.0.0", "--port", "8787"], "port": 8787 },
+    { "name": "fake-moonraker", "runtimeExecutable": "node", "runtimeArgs": ["tools/fake-moonraker.mjs"], "port": 8090 }
+  ]
+}

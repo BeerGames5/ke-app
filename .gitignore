@@ -1,0 +1,5 @@
+node_modules/
+.wrangler/
+relay/.dev.vars
+bridge/config.json
+*.log
