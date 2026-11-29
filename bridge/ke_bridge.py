@@ -24,9 +24,15 @@ import time
 import urllib.parse
 import urllib.request
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 MAX_FRAME = 8 * 1024 * 1024
+
+# Binaire berichten naar de relay beginnen met een type-byte.
+BIN_CAMERA = b"\x01"   # + JPEG
+BIN_FILE = b"\x02"     # + 2 bytes headerlengte + JSON-header + bestand
+FILE_EXTS = (".png", ".jpg", ".jpeg")
+MAX_FILE = 1024 * 1024
 
 # Notificaties die we niet doorsturen (veel verkeer, niet nodig in de app).
 SKIP_NOTIFY = {"notify_proc_stat_update"}
@@ -221,6 +227,9 @@ class Bridge:
         self.pending_lock = threading.Lock()
         self.next_id = 1
         self.last_relay_rx = 0.0
+        self.file_slots = threading.Semaphore(3)
+        u = urllib.parse.urlparse(cfg["moonraker_url"])
+        self.moon_http = cfg.get("moonraker_http") or "http://%s" % u.netloc
 
     # -- relay ---------------------------------------------------------------
     def send_relay(self, obj):
@@ -260,6 +269,8 @@ class Bridge:
                     t = m.get("t")
                     if t == "req":
                         self.handle_request(m)
+                    elif t == "file":
+                        self.handle_file(m)
                     elif t == "clients":
                         self.clients = int(m.get("n") or 0)
                         self.cam = bool(m.get("cam"))
@@ -353,6 +364,46 @@ class Bridge:
             self.send_relay({"t": "res", "c": client, "m": {
                 "jsonrpc": "2.0", "id": orig, "error": {"code": -32000, "message": reason}}})
 
+    # -- bestanden (thumbnails) ----------------------------------------------
+    def handle_file(self, m):
+        """Haalt een klein afbeeldingsbestand (thumbnail) op bij Moonraker en
+        stuurt het binair terug naar de app die erom vroeg."""
+        client, rid, path = m.get("c"), m.get("id"), str(m.get("path") or "")
+        ok = (path and ".." not in path.split("/") and not path.startswith("/")
+              and path.lower().endswith(FILE_EXTS))
+        if not ok:
+            self.send_file(client, rid, None, "Bestand niet toegestaan")
+            return
+        if not self.file_slots.acquire(blocking=False):
+            self.send_file(client, rid, None, "Te druk, probeer opnieuw")
+            return
+
+        def work():
+            try:
+                url = self.moon_http + "/server/files/gcodes/" + urllib.parse.quote(path)
+                with urllib.request.urlopen(url, timeout=10) as r:
+                    data = r.read(MAX_FILE + 1)
+                if len(data) > MAX_FILE:
+                    self.send_file(client, rid, None, "Bestand te groot")
+                else:
+                    self.send_file(client, rid, data, None)
+            except Exception as e:
+                self.send_file(client, rid, None, str(e))
+            finally:
+                self.file_slots.release()
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def send_file(self, client, rid, data, error):
+        ws = self.relay
+        if ws is None:
+            return
+        head = json.dumps({"c": client, "id": rid, "error": error}, separators=(",", ":")).encode()
+        try:
+            ws.send_binary(BIN_FILE + struct.pack("!H", len(head)) + head + (data or b""))
+        except Exception as e:
+            log.debug("Bestand sturen mislukt: %s", e)
+
     # -- camera --------------------------------------------------------------
     def cam_loop(self):
         url = self.cfg.get("snapshot_url")
@@ -370,7 +421,7 @@ class Bridge:
                     data = r.read(4 * 1024 * 1024)
                 ws = self.relay
                 if ws and data:
-                    ws.send_binary(data)
+                    ws.send_binary(BIN_CAMERA + data)
                 errors = 0
             except Exception as e:
                 errors += 1

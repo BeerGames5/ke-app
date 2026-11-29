@@ -12,21 +12,25 @@ const store = {
   set(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch {} },
 };
 
+const FAN = "output_pin fan0";             // printkopventilator op de KE
+const PARAMS = "gcode_macro PRINTER_PARAM"; // bevat fan0_min
+
 const SUBSCRIBE = {
   webhooks: ["state", "state_message"],
   print_stats: ["state", "filename", "print_duration", "total_duration", "message", "info"],
   virtual_sdcard: ["progress", "is_active"],
-  display_status: ["progress", "message"],
+  display_status: ["progress"],
   extruder: ["temperature", "target", "power"],
   heater_bed: ["temperature", "target", "power"],
-  fan: ["speed"],
+  [FAN]: ["value"],
+  [PARAMS]: ["fan0_min"],
   toolhead: ["position", "homed_axes"],
   gcode_move: ["speed_factor"],
 };
 
 const STATE_LABEL = {
   standby: "Klaar", printing: "Bezig met printen", paused: "Gepauzeerd",
-  complete: "Print klaar", cancelled: "Geannuleerd", error: "Fout",
+  complete: "Print klaar", cancelled: "Gestopt", error: "Fout",
 };
 
 const app = {
@@ -39,17 +43,22 @@ const app = {
   klippy: null,
   status: {},
   pending: new Map(),
+  fileReqs: new Map(),
   nextId: 1,
   retry: 0,
   retryTimer: null,
+  failedOpens: 0,
   camOn: false,
   camUrl: null,
   step: 10,
-  failedOpens: 0,
+  files: [],
+  filesLoaded: false,
+  src: "printer",
+  jobFile: null,
 };
 
 // ---------------------------------------------------------------------
-//  Helpers
+//  Kleine hulpjes
 // ---------------------------------------------------------------------
 function toast(msg, isErr = false) {
   const t = $("#toast");
@@ -57,7 +66,7 @@ function toast(msg, isErr = false) {
   t.classList.toggle("err", isErr);
   t.hidden = false;
   clearTimeout(toast._t);
-  toast._t = setTimeout(() => { t.hidden = true; }, 2600);
+  toast._t = setTimeout(() => { t.hidden = true; }, isErr ? 3500 : 2000);
 }
 
 function fmtDuration(sec) {
@@ -66,22 +75,32 @@ function fmtDuration(sec) {
   const h = Math.floor(sec / 3600);
   const m = Math.floor((sec % 3600) / 60);
   if (h > 0) return `${h}u ${String(m).padStart(2, "0")}m`;
-  if (m > 0) return `${m}m`;
-  return `${sec}s`;
+  if (m > 0) return `${m} min`;
+  return `${sec} s`;
 }
 
-function fmtClock(date) {
-  return date.toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" });
-}
+const fmtClock = (d) => d.toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" });
 
 function fmtSize(bytes) {
-  if (!bytes && bytes !== 0) return "";
-  if (bytes > 1048576) return (bytes / 1048576).toFixed(1).replace(".", ",") + " MB";
+  if (bytes == null) return "";
+  if (bytes >= 1048576) return (bytes / 1048576).toFixed(1).replace(".", ",") + " MB";
   return Math.max(1, Math.round(bytes / 1024)) + " kB";
 }
 
-function baseName(path) {
-  return String(path || "").split("/").pop().replace(/\.gcode$/i, "");
+function fmtWhen(sec) {
+  if (!sec) return "";
+  const d = new Date(sec * 1000);
+  const days = Math.floor((startOfDay(new Date()) - startOfDay(d)) / 86400000);
+  if (days <= 0) return "vandaag " + fmtClock(d);
+  if (days === 1) return "gisteren";
+  if (days < 7) return days + " dagen geleden";
+  return d.toLocaleDateString("nl-NL", { day: "numeric", month: "short", year: days > 300 ? "numeric" : undefined });
+}
+function startOfDay(d) { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; }
+
+// Bestandsnaam leesbaar maken: map, extensie en "CE3V3KE_" weg.
+function niceName(path) {
+  return String(path || "").split("/").pop().replace(/\.gcode$/i, "").replace(/^CE3V3KE_\s*-?\s*/i, "").trim() || path;
 }
 
 function deepMerge(target, src) {
@@ -96,62 +115,76 @@ function deepMerge(target, src) {
   return target;
 }
 
+// Waarde vasthouden die de gebruiker net heeft ingesteld, tot de printer
+// hem bevestigt (of tot de tijd om is). Voorkomt terugspringende sliders.
+const holds = {};
+function hold(key, value, ms = 6000) { holds[key] = { value, until: Date.now() + ms }; }
+function held(key, actual, tolerance = 0.5) {
+  const h = holds[key];
+  if (!h) return actual;
+  if (Date.now() > h.until || (actual != null && Math.abs(actual - h.value) <= tolerance)) {
+    delete holds[key];
+    return actual;
+  }
+  return h.value;
+}
+
+// Knop laat zien dat hij bezig is tot de printer antwoordt.
+async function busy(btn, promise) {
+  if (btn) btn.classList.add("busy");
+  try { return await promise; } finally { if (btn) btn.classList.remove("busy"); }
+}
+
 // ---------------------------------------------------------------------
-//  Sheets (onderschuivers) & bevestiging
+//  Onderschuivers & bevestigen
 // ---------------------------------------------------------------------
 let openSheetEl = null;
+let sheetCancel = null;
 
-function openSheet(el) {
+function openSheet(el, onCancel) {
   closeSheet();
   openSheetEl = el;
-  $("#sheet-backdrop").hidden = false;
+  sheetCancel = onCancel || null;
+  $("#backdrop").hidden = false;
   el.hidden = false;
 }
 
-function closeSheet() {
+function closeSheet(cancelled = false) {
   if (openSheetEl) openSheetEl.hidden = true;
   openSheetEl = null;
-  $("#sheet-backdrop").hidden = true;
+  $("#backdrop").hidden = true;
+  const c = sheetCancel;
+  sheetCancel = null;
+  if (cancelled && c) c();
 }
 
-function confirmAction(title, text, okLabel = "Ja") {
+function confirmAction(title, text, okLabel) {
   return new Promise((resolve) => {
     $("#confirm-title").textContent = title;
     $("#confirm-text").textContent = text;
     $("#confirm-ok").textContent = okLabel;
-    const sheet = $("#confirm-sheet");
-    openSheet(sheet);
-    const done = (val) => {
-      $("#confirm-ok").onclick = null;
-      closeSheet();
-      resolve(val);
-    };
-    $("#confirm-ok").onclick = () => done(true);
-    confirmAction._cancel = () => resolve(false);
+    openSheet($("#confirm-sheet"), () => resolve(false));
+    $("#confirm-ok").onclick = () => { closeSheet(); resolve(true); };
   });
 }
 
 // ---------------------------------------------------------------------
 //  Verbinding met de relay
 // ---------------------------------------------------------------------
-function wsUrl() {
-  return app.relayUrl.replace(/^http/i, "ws") + "/ws/client";
-}
-
 function connect() {
   clearTimeout(app.retryTimer);
   if (!app.relayUrl || !app.token) return showLogin();
-  if (app.ws && (app.ws.readyState === WebSocket.OPEN || app.ws.readyState === WebSocket.CONNECTING)) return;
+  if (app.ws && app.ws.readyState <= WebSocket.OPEN) return;
 
   setConn("wait", "Verbinden…");
   let ws;
   try {
-    ws = new WebSocket(wsUrl(), ["ke-v1", "tok." + app.token]);
-  } catch (e) {
+    ws = new WebSocket(app.relayUrl.replace(/^http/i, "ws") + "/ws/client", ["ke-v1", "tok." + app.token]);
+  } catch {
     setConn("bad", "Ongeldig relay-adres");
     return;
   }
-  ws.binaryType = "blob";
+  ws.binaryType = "arraybuffer";
   app.ws = ws;
 
   ws.onopen = () => {
@@ -160,14 +193,12 @@ function connect() {
     app.failedOpens = 0;
     if (app.camOn) sendRaw({ t: "cam", on: true });
   };
-
   ws.onmessage = (ev) => {
-    if (typeof ev.data !== "string") return showFrame(ev.data);
+    if (typeof ev.data !== "string") return onBinary(new Uint8Array(ev.data));
     let m;
     try { m = JSON.parse(ev.data); } catch { return; }
-    handleRelayMessage(m);
+    onRelayMessage(m);
   };
-
   ws.onclose = () => {
     const wasOpen = app.wsOpen;
     app.wsOpen = false;
@@ -176,7 +207,6 @@ function connect() {
     if (!wasOpen) app.failedOpens++;
     updateConn();
     scheduleReconnect();
-    // Na een paar mislukte pogingen: controleren of het token nog geldig is.
     if (app.failedOpens >= 2) checkToken();
   };
 }
@@ -184,18 +214,17 @@ function connect() {
 function scheduleReconnect() {
   if (!app.token) return;
   clearTimeout(app.retryTimer);
-  const delay = Math.min(15000, 800 * 2 ** app.retry++);
-  app.retryTimer = setTimeout(connect, delay);
+  app.retryTimer = setTimeout(connect, Math.min(15000, 600 * 2 ** app.retry++));
 }
 
 async function checkToken() {
   try {
     const res = await fetch(app.relayUrl + "/api/check", { headers: { Authorization: "Bearer " + app.token } });
     if (res.status === 401) {
-      toast("Je sessie is verlopen, log opnieuw in.", true);
+      toast("Je bent uitgelogd. Log opnieuw in.", true);
       logout();
     }
-  } catch { /* geen internet; gewoon opnieuw proberen */ }
+  } catch { /* geen internet: gewoon opnieuw proberen */ }
 }
 
 function sendRaw(obj) {
@@ -211,24 +240,51 @@ function rpc(method, params, timeoutMs = 15000) {
     const id = app.nextId++;
     const msg = { jsonrpc: "2.0", method, id };
     if (params !== undefined) msg.params = params;
-    if (!sendRaw({ t: "rpc", m: msg })) return reject(new Error("Niet verbonden"));
+    if (!sendRaw({ t: "rpc", m: msg })) return reject(new Error("Geen verbinding met de printer"));
     const timer = setTimeout(() => {
       app.pending.delete(id);
-      reject(new Error("Geen antwoord van de printer"));
+      reject(new Error("De printer reageert niet"));
     }, timeoutMs);
     app.pending.set(id, { resolve, reject, timer });
   });
 }
 
+// Klein bestand (thumbnail) ophalen via ke-bridge.
+function fetchFile(path) {
+  return new Promise((resolve, reject) => {
+    const id = app.nextId++;
+    if (!sendRaw({ t: "file", id, path })) return reject(new Error("Geen verbinding"));
+    const timer = setTimeout(() => { app.fileReqs.delete(id); reject(new Error("Time-out")); }, 20000);
+    app.fileReqs.set(id, { resolve, reject, timer, path });
+  });
+}
+
 function failPending(reason) {
-  for (const [id, p] of app.pending) {
-    clearTimeout(p.timer);
-    p.reject(new Error(reason));
-    app.pending.delete(id);
+  for (const map of [app.pending, app.fileReqs]) {
+    for (const [id, p] of map) {
+      clearTimeout(p.timer);
+      p.reject(new Error(reason));
+      map.delete(id);
+    }
   }
 }
 
-function handleRelayMessage(m) {
+function onBinary(buf) {
+  if (buf[0] === 1) return showFrame(new Blob([buf.subarray(1)], { type: "image/jpeg" }));
+  if (buf[0] === 2 && buf.length >= 3) {
+    const hlen = (buf[1] << 8) | buf[2];
+    let head;
+    try { head = JSON.parse(new TextDecoder().decode(buf.subarray(3, 3 + hlen))); } catch { return; }
+    const req = app.fileReqs.get(head.id);
+    if (!req) return;
+    app.fileReqs.delete(head.id);
+    clearTimeout(req.timer);
+    if (head.error) req.reject(new Error(head.error));
+    else req.resolve(new Blob([buf.subarray(3 + hlen)], { type: /\.png$/i.test(req.path) ? "image/png" : "image/jpeg" }));
+  }
+}
+
+function onRelayMessage(m) {
   switch (m.t) {
     case "hello":
       app.printer = !!m.printer;
@@ -247,12 +303,12 @@ function handleRelayMessage(m) {
       if (app.moonraker) onMoonrakerReady();
       break;
     case "rpc":
-      handleRpc(m.m || {});
+      onRpc(m.m || {});
       break;
   }
 }
 
-function handleRpc(msg) {
+function onRpc(msg) {
   if (msg.id != null && app.pending.has(msg.id)) {
     const p = app.pending.get(msg.id);
     app.pending.delete(msg.id);
@@ -264,7 +320,7 @@ function handleRpc(msg) {
   switch (msg.method) {
     case "notify_status_update":
       deepMerge(app.status, (msg.params || [])[0]);
-      render();
+      scheduleRender();
       break;
     case "notify_gcode_response":
       for (const line of msg.params || []) logConsole(line, String(line).startsWith("!!") ? "err" : "");
@@ -280,6 +336,7 @@ function handleRpc(msg) {
       updateConn();
       break;
     case "notify_filelist_changed":
+      app.filesLoaded = false;
       if (!$('[data-tab="files"]').hidden) loadFiles();
       break;
   }
@@ -308,57 +365,66 @@ async function subscribe() {
 }
 
 // ---------------------------------------------------------------------
-//  Status / verbinding weergeven
+//  Weergave
 // ---------------------------------------------------------------------
 function setConn(kind, text) {
-  const pill = $("#conn-pill");
-  pill.classList.toggle("ok", kind === "ok");
-  pill.classList.toggle("bad", kind === "bad");
+  const el = $("#conn");
+  el.classList.toggle("ok", kind === "ok");
+  el.classList.toggle("bad", kind === "bad");
   $("#conn-text").textContent = text;
 }
 
 function updateConn() {
-  const banner = $("#banner");
-  let bannerText = "";
+  let msg = "";
   if (!app.wsOpen) {
-    setConn("bad", "Geen verbinding met relay");
-    bannerText = "Geen verbinding met de relay. Opnieuw proberen…";
+    setConn("bad", "Geen verbinding");
+    msg = "Geen verbinding met de relay. De app probeert het opnieuw.";
   } else if (!app.printer) {
     setConn("bad", "Printer offline");
-    bannerText = "De printer is niet verbonden met de relay. Staat hij aan en heeft hij wifi?";
+    msg = "De printer is niet verbonden. Staat hij aan en heeft hij wifi?";
   } else if (!app.moonraker) {
-    setConn("wait", "Moonraker start…");
-    bannerText = "De printer is online, maar Moonraker reageert (nog) niet.";
+    setConn("wait", "Moonraker start op…");
+    msg = "De printer is online, maar Moonraker reageert nog niet.";
   } else if (app.klippy && app.klippy !== "ready") {
     setConn("wait", "Klipper: " + app.klippy);
-    bannerText = "Klipper is niet klaar (" + app.klippy + "). Een herstart via de printer kan helpen.";
+    msg = "Klipper is niet klaar (" + app.klippy + "). Herstart de printer als dit zo blijft.";
   } else {
     setConn("ok", "Online");
   }
-  banner.textContent = bannerText;
-  banner.hidden = !bannerText;
+  const b = $("#banner");
+  b.textContent = msg;
+  b.hidden = !msg;
+}
+
+let renderQueued = false;
+function scheduleRender() {
+  if (renderQueued) return;
+  renderQueued = true;
+  requestAnimationFrame(() => { renderQueued = false; render(); });
 }
 
 function render() {
   const s = app.status;
   const ps = s.print_stats || {};
   const state = ps.state || "standby";
+  const active = state === "printing" || state === "paused";
 
   // --- printopdracht
-  const progress = Math.max(0, Math.min(1,
-    (s.virtual_sdcard && s.virtual_sdcard.progress) || (s.display_status && s.display_status.progress) || 0));
-  const active = state === "printing" || state === "paused";
-  const pct = active || state === "complete" ? Math.round(progress * 100) : null;
-  $("#job-pct").textContent = pct == null ? "–" : pct;
-  $("#ring-fg").style.strokeDashoffset = String(326.7 * (1 - (pct == null ? 0 : progress)));
+  const progress = Math.max(0, Math.min(1, (s.virtual_sdcard && s.virtual_sdcard.progress) || (s.display_status && s.display_status.progress) || 0));
+  const showPct = active || state === "complete";
+  const shown = state === "complete" ? 1 : progress;
+  $("#job").classList.toggle("active", active);
+  $("#job-pct").textContent = showPct ? Math.floor(shown * 100) : "–";
+  $("#model-fill").style.clipPath = `inset(${((1 - (showPct ? shown : 0)) * 100).toFixed(1)}% 0 0 0)`;
+  $("#model-nozzle").style.top = `${((1 - shown) * 100).toFixed(1)}%`;
 
   const st = $("#job-state");
-  st.textContent = STATE_LABEL[state] || state;
   st.className = "state " + state;
-  $("#job-file").textContent = ps.filename ? baseName(ps.filename) : "Geen print";
+  $("span", st).textContent = STATE_LABEL[state] || state;
+  $("#job-file").textContent = ps.filename ? niceName(ps.filename) : "Klaar voor een print";
 
   const dur = ps.print_duration;
-  $("#job-elapsed").textContent = active || state === "complete" ? fmtDuration(dur) : "–";
+  $("#job-elapsed").textContent = active ? fmtDuration(dur) : "–";
   if (active && progress > 0.01 && dur > 0) {
     const left = dur / progress - dur;
     $("#job-left").textContent = fmtDuration(left);
@@ -368,44 +434,146 @@ function render() {
     $("#job-eta").textContent = "–";
   }
   const info = ps.info || {};
-  $("#job-layer").textContent = info.total_layer ? `${info.current_layer || 0} / ${info.total_layer}` : "–";
-
+  $("#job-layer").textContent = info.total_layer ? `${info.current_layer || 0}/${info.total_layer}` : "–";
   $("#btn-pause").hidden = state !== "printing";
   $("#btn-resume").hidden = state !== "paused";
-  $("#btn-cancel").hidden = !active;
-  $("#job-actions").hidden = !active;
+
+  if (ps.filename !== app.jobFile) {
+    app.jobFile = ps.filename || null;
+    setModelImage(app.jobFile);
+  }
 
   // --- temperaturen
-  renderTemp("#temp-extruder", s.extruder, 300);
-  renderTemp("#temp-bed", s.heater_bed, 110);
+  renderHeater("#h-extruder", "extruder", 300);
+  renderHeater("#h-bed", "heater_bed", 110);
 
-  // --- positie / ventilator / snelheid
+  // --- positie
   const pos = (s.toolhead && s.toolhead.position) || [];
   const homed = (s.toolhead && s.toolhead.homed_axes) || "";
   const f = (v) => (v == null ? "–" : v.toFixed(1).replace(".", ","));
-  $("#pos-line").textContent = `X ${f(pos[0])} · Y ${f(pos[1])} · Z ${f(pos[2])}` + (homed ? `   (gehomed: ${homed.toUpperCase()})` : "   (niet gehomed)");
+  const bs = $$("#pos-line b");
+  bs[0].textContent = f(pos[0]); bs[1].textContent = f(pos[1]); bs[2].textContent = f(pos[2]);
+  const he = $("#homed");
+  he.textContent = homed === "xyz" ? "gehomed" : homed ? "gehomed: " + homed.toUpperCase() : "niet gehomed";
+  he.classList.toggle("ok", homed === "xyz");
 
-  if (s.fan && document.activeElement !== $("#fan-range")) {
-    const fan = Math.round((s.fan.speed || 0) * 100);
-    $("#fan-range").value = fan;
-    $("#fan-val").textContent = fan + "%";
+  // --- ventilator & snelheid (niet overschrijven terwijl je schuift)
+  if (Date.now() - sliderTouched > 1200) {
+    if (s[FAN]) {
+      const pct = held("fan", fanPercent(), 3);
+      $("#fan-range").value = pct;
+      $("#fan-val").textContent = pct + "%";
+    }
+    if (s.gcode_move) {
+      const sp = held("speed", Math.round((s.gcode_move.speed_factor || 1) * 100), 1);
+      $("#speed-range").value = sp;
+      $("#speed-val").textContent = sp + "%";
+    }
   }
-  if (s.gcode_move && document.activeElement !== $("#speed-range")) {
-    const sp = Math.round((s.gcode_move.speed_factor || 1) * 100);
-    $("#speed-range").value = sp;
-    $("#speed-val").textContent = sp + "%";
+
+  const t = (s.extruder || {}).temperature || 0;
+  $("#extrude-hint").textContent = t >= 170 ? `Nozzle is ${Math.round(t)} °C, klaar om te extruderen.` : `De nozzle moet minstens 170 °C zijn (nu ${Math.round(t)} °C).`;
+}
+
+// De KE stuurt de ventilator met een minimum (fan0_min). Omrekenen naar
+// het percentage dat je met M106 instelt, zodat de slider klopt.
+function fanPercent() {
+  const v = (app.status[FAN] || {}).value || 0;
+  if (v <= 0) return 0;
+  const min = (app.status[PARAMS] || {}).fan0_min ?? 0;
+  const raw = v * 255;
+  const tmp = min >= 255 ? 255 : ((raw - min) * 255) / (255 - min);
+  return Math.max(0, Math.min(100, Math.round((tmp / 255) * 100)));
+}
+
+function renderHeater(sel, key, max) {
+  const h = app.status[key];
+  if (!h) return;
+  const el = $(sel);
+  const target = held("t:" + key, Math.round(h.target || 0), 0.5);
+  $(".h-now b", el).textContent = h.temperature == null ? "–" : Math.round(h.temperature);
+  $(".h-target", el).textContent = target ? `naar ${target} °C` : "uit";
+  $(".h-bar i", el).style.width = Math.min(100, ((h.temperature || 0) / max) * 100) + "%";
+  el.classList.toggle("on", target > 0);
+}
+
+// ---------------------------------------------------------------------
+//  Voorvertoningen (thumbnails) van gcode-bestanden
+// ---------------------------------------------------------------------
+const metaCache = new Map();
+const thumbUrls = new Map();
+let thumbCachePromise = null;
+function thumbCache() {
+  if (!thumbCachePromise) thumbCachePromise = ("caches" in window ? caches.open("ke-thumbs") : Promise.reject()).catch(() => null);
+  return thumbCachePromise;
+}
+
+const queue = [];
+let running = 0;
+function enqueue(job) {
+  return new Promise((resolve, reject) => {
+    queue.push({ job, resolve, reject });
+    pump();
+  });
+}
+function pump() {
+  while (running < 3 && queue.length) {
+    const { job, resolve, reject } = queue.shift();
+    running++;
+    job().then(resolve, reject).finally(() => { running--; pump(); });
   }
 }
 
-function renderTemp(sel, h, max) {
-  const el = $(sel);
-  if (!h) return;
-  const now = h.temperature;
-  const target = h.target || 0;
-  $(".temp-now b", el).textContent = now == null ? "–" : Math.round(now);
-  $(".temp-target b", el).textContent = target ? Math.round(target) + "°" : "uit";
-  $(".temp-bar i", el).style.width = Math.min(100, ((now || 0) / max) * 100) + "%";
-  el.classList.toggle("heating", target > 0);
+async function getMeta(path) {
+  if (metaCache.has(path)) return metaCache.get(path);
+  const p = rpc("server.files.metadata", { filename: path }).catch(() => null);
+  metaCache.set(path, p);
+  const res = await p;
+  if (!res) metaCache.delete(path);
+  return res;
+}
+
+// Geeft een blob-URL van de voorvertoning terug (of null).
+async function thumbFor(path, modified) {
+  const key = path + "|" + (modified || "");
+  if (thumbUrls.has(key)) return thumbUrls.get(key);
+  const promise = (async () => {
+    const cache = await thumbCache();
+    const req = new Request(location.origin + "/__thumb/" + encodeURIComponent(key));
+    if (cache) {
+      const hit = await cache.match(req);
+      if (hit) return URL.createObjectURL(await hit.blob());
+    }
+    const meta = await enqueue(() => getMeta(path));
+    const thumbs = (meta && meta.thumbnails) || [];
+    if (!thumbs.length) return null;
+    const pick = thumbs.filter((t) => t.width >= 96).sort((a, b) => a.width - b.width)[0] || thumbs.sort((a, b) => b.width - a.width)[0];
+    const dir = path.includes("/") ? path.slice(0, path.lastIndexOf("/") + 1) : "";
+    const blob = await enqueue(() => fetchFile(dir + pick.relative_path));
+    if (cache) cache.put(req, new Response(blob)).catch(() => {});
+    return URL.createObjectURL(blob);
+  })().catch(() => null);
+  thumbUrls.set(key, promise);
+  const url = await promise;
+  if (!url) thumbUrls.delete(key);
+  return url;
+}
+
+async function setModelImage(path) {
+  const model = $("#model");
+  const img = $("#model-img");
+  const ghost = $("#model-ghost");
+  model.classList.remove("has-img");
+  img.removeAttribute("src");
+  ghost.removeAttribute("src");
+  if (!path) return;
+  const f = app.files.find((x) => x.path === path);
+  const url = await thumbFor(path, f && f.modified);
+  if (url && app.jobFile === path) {
+    img.src = url;
+    ghost.src = url;
+    model.classList.add("has-img");
+  }
 }
 
 // ---------------------------------------------------------------------
@@ -414,14 +582,20 @@ function renderTemp(sel, h, max) {
 function setCamera(on) {
   app.camOn = on;
   sendRaw({ t: "cam", on });
-  $("#cam-toggle").textContent = on ? "Camera uit" : "Camera aan";
-  $("#cam-placeholder").querySelector("span").textContent = on ? "Wachten op beeld…" : "Camera staat uit";
-  if (!on) {
-    const img = $("#cam-img");
-    img.removeAttribute("src");
+  const t = $("#cam-toggle");
+  t.setAttribute("aria-checked", String(on));
+  $("#cam-view").hidden = !on;
+  $("#cam-msg").hidden = false;
+  $("#cam-msg").textContent = "Wachten op beeld…";
+  clearTimeout(setCamera._t);
+  if (on) {
+    setCamera._t = setTimeout(() => {
+      if (!app.camUrl) $("#cam-msg").textContent = "Geen beeld. Is er een USB-camera op de printer aangesloten?";
+    }, 6000);
+  } else {
+    $("#cam-img").removeAttribute("src");
     if (app.camUrl) URL.revokeObjectURL(app.camUrl);
     app.camUrl = null;
-    $("#cam-placeholder").hidden = false;
   }
 }
 
@@ -429,32 +603,31 @@ function showFrame(blob) {
   if (!app.camOn) return;
   const url = URL.createObjectURL(blob);
   const img = $("#cam-img");
-  img.onload = () => {
-    if (app.camUrl && app.camUrl !== url) URL.revokeObjectURL(app.camUrl);
-    app.camUrl = url;
-  };
+  const prev = app.camUrl;
+  img.onload = () => { if (prev && prev !== url) URL.revokeObjectURL(prev); };
   img.src = url;
-  $("#cam-placeholder").hidden = true;
-  $("#cam-info").textContent = "Live · " + fmtClock(new Date());
+  app.camUrl = url;
+  $("#cam-msg").hidden = true;
 }
 
 // ---------------------------------------------------------------------
 //  Acties
 // ---------------------------------------------------------------------
-async function gcode(script, quiet = false) {
+async function gcode(script, btn) {
   logConsole(script, "cmd");
   try {
-    await rpc("printer.gcode.script", { script }, 120000);
-    if (!quiet) toast("Uitgevoerd");
+    await busy(btn, rpc("printer.gcode.script", { script }, 120000));
+    return true;
   } catch (e) {
     logConsole("!! " + e.message, "err");
     toast(e.message, true);
+    return false;
   }
 }
 
-async function call(method, params, okMsg) {
+async function call(method, params, okMsg, btn) {
   try {
-    await rpc(method, params);
+    await busy(btn, rpc(method, params));
     if (okMsg) toast(okMsg);
   } catch (e) {
     toast(e.message, true);
@@ -463,76 +636,170 @@ async function call(method, params, okMsg) {
 
 function setTemp(heater, value) {
   const v = Math.max(0, Math.min(heater === "extruder" ? 300 : 110, Math.round(Number(value) || 0)));
-  return gcode(`SET_HEATER_TEMPERATURE HEATER=${heater} TARGET=${v}`, true).then(() => toast(`${heater === "extruder" ? "Nozzle" : "Bed"} → ${v ? v + "°" : "uit"}`));
+  hold("t:" + heater, v);
+  render();
+  return gcode(`SET_HEATER_TEMPERATURE HEATER=${heater} TARGET=${v}`);
 }
 
-let tempSheetHeater = null;
+let tempHeater = null;
 function openTempSheet(heater) {
-  tempSheetHeater = heater;
+  tempHeater = heater;
   const h = app.status[heater] || {};
-  $("#temp-sheet-title").textContent = heater === "extruder" ? "Nozzle-temperatuur" : "Bed-temperatuur";
-  $("#temp-sheet-value").value = Math.round(h.target || 0);
-  const presets = heater === "extruder" ? [0, 190, 200, 215, 240] : [0, 50, 60, 70, 80];
-  const chips = $("#temp-sheet-chips");
+  $("#temp-title").textContent = heater === "extruder" ? "Nozzle-temperatuur" : "Bedtemperatuur";
+  $("#temp-value").value = held("t:" + heater, Math.round(h.target || 0));
+  const presets = heater === "extruder" ? [0, 200, 215, 230, 240] : [0, 55, 60, 70, 80];
+  const chips = $("#temp-chips");
   chips.textContent = "";
   for (const p of presets) {
     const b = document.createElement("button");
     b.className = "chip";
-    b.textContent = p ? p + "°" : "Uit";
-    b.onclick = () => { $("#temp-sheet-value").value = p; };
+    b.textContent = p ? p + " °C" : "Uit";
+    b.onclick = () => { $("#temp-value").value = p; };
     chips.appendChild(b);
   }
   openSheet($("#temp-sheet"));
 }
 
-function jog(dir) {
+function jog(dir, btn) {
   const axis = dir[0];
-  const sign = dir[1] === "-" ? -1 : 1;
-  const dist = (sign * app.step).toFixed(2);
+  const dist = ((dir[1] === "-" ? -1 : 1) * app.step).toFixed(2);
   const feed = axis === "Z" ? 600 : 6000;
-  gcode(`G91\nG1 ${axis}${dist} F${feed}\nG90`, true);
+  return gcode(`G91\nG1 ${axis}${dist} F${feed}\nG90`, btn);
 }
+
+let sliderTouched = 0;
 
 // ---------------------------------------------------------------------
 //  Bestanden
 // ---------------------------------------------------------------------
-async function loadFiles() {
-  const list = $("#files-list");
+async function loadFiles(force = false) {
+  if (app.filesLoaded && !force) return renderFiles();
   try {
-    const files = await rpc("server.files.list", { root: "gcodes" });
-    files.sort((a, b) => (b.modified || 0) - (a.modified || 0));
-    list.textContent = "";
-    for (const f of files) {
-      const path = f.path || f.filename;
-      if (!/\.gcode$/i.test(path)) continue;
-      const li = document.createElement("li");
-      const main = document.createElement("div");
-      main.className = "f-main";
-      const name = document.createElement("div");
-      name.className = "f-name";
-      name.textContent = baseName(path);
-      const meta = document.createElement("div");
-      meta.className = "f-meta";
-      const when = f.modified ? new Date(f.modified * 1000).toLocaleString("nl-NL", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
-      meta.textContent = [when, fmtSize(f.size)].filter(Boolean).join(" · ");
-      main.append(name, meta);
-      const btn = document.createElement("button");
-      btn.className = "btn small primary";
-      btn.textContent = "Print";
-      btn.onclick = async () => {
-        const st = (app.status.print_stats || {}).state;
-        if (st === "printing" || st === "paused") return toast("Er loopt al een print", true);
-        if (await confirmAction("Print starten?", baseName(path), "Start print")) {
-          call("printer.print.start", { filename: path }, "Print gestart");
-          showTab("home");
-        }
-      };
-      li.append(main, btn);
-      list.appendChild(li);
-    }
-    $("#files-empty").hidden = list.children.length > 0;
+    const list = await rpc("server.files.list", { root: "gcodes" }, 30000);
+    app.files = list
+      .map((f) => ({ path: f.path || f.filename, modified: f.modified, size: f.size }))
+      .filter((f) => /\.gcode$/i.test(f.path) && !f.path.split("/").some((p) => p.startsWith(".")) && !/System Volume Information/i.test(f.path))
+      .sort((a, b) => (b.modified || 0) - (a.modified || 0));
+    app.filesLoaded = true;
+    renderFiles();
   } catch (e) {
-    toast("Bestanden laden mislukt: " + e.message, true);
+    $("#files-empty").textContent = "Bestanden laden lukte niet: " + e.message;
+    $("#files-empty").hidden = false;
+  }
+}
+
+const isUsb = (p) => /^USB\//i.test(p);
+
+const thumbObserver = "IntersectionObserver" in window ? new IntersectionObserver((entries) => {
+  for (const e of entries) {
+    if (!e.isIntersecting) continue;
+    thumbObserver.unobserve(e.target);
+    loadRowThumb(e.target);
+  }
+}, { rootMargin: "200px" }) : null;
+
+async function loadRowThumb(li) {
+  const url = await thumbFor(li.dataset.path, li.dataset.modified);
+  if (!url) return;
+  const box = $(".f-thumb", li);
+  const img = document.createElement("img");
+  img.alt = "";
+  img.src = url;
+  box.appendChild(img);
+  box.classList.add("has-img");
+}
+
+function renderFiles() {
+  const usb = app.files.filter((f) => isUsb(f.path));
+  const local = app.files.filter((f) => !isUsb(f.path));
+  $("#cnt-printer").textContent = local.length;
+  $("#cnt-usb").textContent = usb.length;
+  const q = $("#files-search").value.trim().toLowerCase();
+  const shown = (app.src === "usb" ? usb : local).filter((f) => !q || niceName(f.path).toLowerCase().includes(q));
+
+  const list = $("#files-list");
+  list.textContent = "";
+  for (const f of shown.slice(0, 300)) {
+    const li = document.createElement("li");
+    li.dataset.path = f.path;
+    li.dataset.modified = f.modified || "";
+    const thumb = document.createElement("div");
+    thumb.className = "f-thumb";
+    thumb.innerHTML = '<div class="stack"></div>';
+    const main = document.createElement("div");
+    main.className = "f-main";
+    const name = document.createElement("div");
+    name.className = "f-name";
+    name.textContent = niceName(f.path);
+    const meta = document.createElement("div");
+    meta.className = "f-meta";
+    const when = document.createElement("span");
+    when.textContent = fmtWhen(f.modified);
+    const size = document.createElement("span");
+    size.textContent = fmtSize(f.size);
+    meta.append(when, size);
+    main.append(name, meta);
+    li.append(thumb, main);
+    li.onclick = () => openFileSheet(f);
+    list.appendChild(li);
+    if (thumbObserver) thumbObserver.observe(li);
+  }
+  list.hidden = shown.length === 0;
+  const empty = $("#files-empty");
+  empty.hidden = shown.length > 0;
+  if (!shown.length) {
+    empty.textContent = q ? `Niets gevonden voor "${q}".`
+      : app.src === "usb" ? "Geen gcode op de USB-stick. Zit de stick in de printer?"
+      : "Nog geen bestanden op de printer. Stuur er een vanuit je slicer.";
+  }
+}
+
+async function openFileSheet(f) {
+  const sheetThumb = $("#fs-thumb");
+  sheetThumb.classList.remove("has-img");
+  $("img", sheetThumb)?.remove();
+  $("#fs-name").textContent = niceName(f.path);
+  $("#fs-where").textContent = (isUsb(f.path) ? "USB-stick" : "Printer") + ", " + fmtWhen(f.modified) + ", " + fmtSize(f.size);
+  const dl = $("#fs-meta");
+  dl.textContent = "";
+  openSheet($("#file-sheet"));
+
+  $("#fs-print").onclick = async () => {
+    const st = (app.status.print_stats || {}).state;
+    if (st === "printing" || st === "paused") return toast("Er loopt al een print", true);
+    const ok = await busy($("#fs-print"), rpc("printer.print.start", { filename: f.path }).then(() => true, (e) => { toast(e.message, true); return false; }));
+    if (ok) {
+      closeSheet();
+      toast("Print gestart");
+      showTab("home");
+    }
+  };
+
+  const [meta, url] = await Promise.all([enqueue(() => getMeta(f.path)), thumbFor(f.path, f.modified)]);
+  if (url && openSheetEl === $("#file-sheet")) {
+    const img = document.createElement("img");
+    img.alt = "";
+    img.src = url;
+    sheetThumb.appendChild(img);
+    sheetThumb.classList.add("has-img");
+  }
+  if (meta) {
+    const rows = [
+      ["Printtijd", meta.estimated_time ? fmtDuration(meta.estimated_time) : null],
+      ["Filament", meta.filament_weight_total ? Math.round(meta.filament_weight_total) + " g" : meta.filament_total ? (meta.filament_total / 1000).toFixed(1).replace(".", ",") + " m" : null],
+      ["Laaghoogte", meta.layer_height ? String(meta.layer_height).replace(".", ",") + " mm" : null],
+      ["Hoogte", meta.object_height ? Math.round(meta.object_height) + " mm" : null],
+    ];
+    for (const [k, v] of rows) {
+      if (!v) continue;
+      const div = document.createElement("div");
+      const dt = document.createElement("dt");
+      const dd = document.createElement("dd");
+      dt.textContent = k;
+      dd.textContent = v;
+      div.append(dt, dd);
+      dl.appendChild(div);
+    }
   }
 }
 
@@ -563,7 +830,6 @@ function showLogin(err) {
   $("#app").hidden = true;
   $("#login").hidden = false;
   $("#login-relay").value = app.relayUrl;
-  // Relay-veld alleen tonen als er nog geen adres is ingesteld.
   $("#relay-field").hidden = !!app.relayUrl && !err;
   $("#login-error").textContent = err || "";
 }
@@ -601,7 +867,7 @@ async function login(ev) {
       body: JSON.stringify({ password }),
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || "Inloggen mislukt (" + res.status + ")");
+    if (!res.ok) throw new Error(data.error || "Inloggen lukte niet (" + res.status + ")");
     app.relayUrl = relay;
     app.token = data.token;
     store.set("ke.relay", relay);
@@ -609,55 +875,60 @@ async function login(ev) {
     $("#login-password").value = "";
     showApp();
   } catch (e) {
-    const msg = e instanceof TypeError ? "Kan de relay niet bereiken. Klopt het adres?" : e.message;
     $("#relay-field").hidden = false;
-    $("#login-error").textContent = msg;
+    $("#login-error").textContent = e instanceof TypeError ? "De relay is niet bereikbaar. Klopt het adres?" : e.message;
   } finally {
     $("#login-btn").disabled = false;
   }
 }
 
 // ---------------------------------------------------------------------
-//  Events koppelen
+//  Events
 // ---------------------------------------------------------------------
 function bind() {
+  // Zorgt dat :active direct werkt op iOS (anders reageren knoppen traag).
+  document.addEventListener("touchstart", () => {}, { passive: true });
+
   $("#login-form").addEventListener("submit", login);
-
   for (const b of $$(".tabbar button")) b.onclick = () => showTab(b.dataset.go);
-
-  $("#sheet-backdrop").onclick = () => { closeSheet(); confirmAction._cancel && confirmAction._cancel(); };
-  for (const b of $$("[data-close]")) b.onclick = () => { closeSheet(); confirmAction._cancel && confirmAction._cancel(); };
+  $("#backdrop").onclick = () => closeSheet(true);
+  for (const b of $$("[data-close]")) b.onclick = () => closeSheet(true);
 
   // Printopdracht
-  $("#btn-pause").onclick = () => call("printer.print.pause", undefined, "Gepauzeerd");
-  $("#btn-resume").onclick = () => call("printer.print.resume", undefined, "Hervat");
+  $("#btn-pause").onclick = (e) => call("printer.print.pause", undefined, "Print gepauzeerd", e.currentTarget);
+  $("#btn-resume").onclick = (e) => call("printer.print.resume", undefined, "Print hervat", e.currentTarget);
   $("#btn-cancel").onclick = async () => {
-    if (await confirmAction("Print stoppen?", "De huidige print wordt geannuleerd. Dit kun je niet ongedaan maken.", "Stoppen")) {
+    if (await confirmAction("Print stoppen?", "De print wordt afgebroken. Dit kun je niet ongedaan maken.", "Print stoppen")) {
       call("printer.print.cancel", undefined, "Print gestopt");
     }
   };
+  $("#btn-choose").onclick = () => showTab("files");
 
   // Camera
   $("#cam-toggle").onclick = () => setCamera(!app.camOn);
 
   // Temperaturen
-  for (const el of $$(".temp")) el.onclick = () => openTempSheet(el.dataset.heater);
+  for (const el of $$(".heater")) el.onclick = () => openTempSheet(el.dataset.heater);
   for (const b of $$("[data-delta]")) {
     b.onclick = () => {
-      const inp = $("#temp-sheet-value");
+      const inp = $("#temp-value");
       inp.value = Math.max(0, (Number(inp.value) || 0) + Number(b.dataset.delta));
     };
   }
-  $("#temp-sheet-ok").onclick = () => {
-    const v = $("#temp-sheet-value").value;
+  $("#temp-ok").onclick = () => {
+    const v = $("#temp-value").value;
     closeSheet();
-    setTemp(tempSheetHeater, v);
+    setTemp(tempHeater, v);
   };
   for (const c of $$("[data-preheat]")) {
-    c.onclick = () => {
+    c.onclick = async () => {
       const [n, b] = c.dataset.preheat.split(",").map(Number);
-      gcode(`SET_HEATER_TEMPERATURE HEATER=extruder TARGET=${n}\nSET_HEATER_TEMPERATURE HEATER=heater_bed TARGET=${b}`, true)
-        .then(() => toast(n ? `Voorverwarmen: ${c.textContent} (${n}° / ${b}°)` : "Verwarming uit"));
+      hold("t:extruder", n);
+      hold("t:heater_bed", b);
+      render();
+      c.classList.add("sent");
+      setTimeout(() => c.classList.remove("sent"), 900);
+      await gcode(`SET_HEATER_TEMPERATURE HEATER=extruder TARGET=${n}\nSET_HEATER_TEMPERATURE HEATER=heater_bed TARGET=${b}`);
     };
   }
 
@@ -668,27 +939,48 @@ function bind() {
       for (const x of $$("#step-seg button")) x.classList.toggle("on", x === b);
     };
   }
-  for (const b of $$("[data-jog]")) b.onclick = () => jog(b.dataset.jog);
-  for (const b of $$("[data-gcode]")) b.onclick = () => gcode(b.dataset.gcode);
+  for (const b of $$("[data-jog]")) b.onclick = (e) => jog(b.dataset.jog, e.currentTarget);
+  for (const b of $$("[data-gcode]")) b.onclick = (e) => gcode(b.dataset.gcode, e.currentTarget);
   for (const b of $$("[data-extrude]")) {
-    b.onclick = () => {
+    b.onclick = (e) => {
       const t = (app.status.extruder || {}).temperature || 0;
-      if (t < 170) return toast("Nozzle is nog te koud (" + Math.round(t) + "°)", true);
-      gcode(`M83\nG1 E${b.dataset.extrude} F300`);
+      if (t < 170) return toast(`De nozzle is te koud (${Math.round(t)} °C). Verwarm eerst tot minstens 170 °C.`, true);
+      gcode(`M83\nG1 E${b.dataset.extrude} F300`, e.currentTarget);
     };
   }
-  $("#fan-range").oninput = (e) => { $("#fan-val").textContent = e.target.value + "%"; };
-  $("#fan-range").onchange = (e) => gcode(`M106 S${Math.round(e.target.value * 2.55)}`, true);
-  $("#speed-range").oninput = (e) => { $("#speed-val").textContent = e.target.value + "%"; };
-  $("#speed-range").onchange = (e) => gcode(`M220 S${e.target.value}`, true);
+
+  // Sliders: tonen wat je instelt, pas versturen als je loslaat
+  const fan = $("#fan-range");
+  fan.oninput = () => { sliderTouched = Date.now(); $("#fan-val").textContent = fan.value + "%"; };
+  fan.onchange = () => {
+    sliderTouched = Date.now();
+    const pct = Number(fan.value);
+    hold("fan", pct);
+    gcode(pct ? `M106 S${Math.round(pct * 2.55)}` : "M107");
+  };
+  const speed = $("#speed-range");
+  speed.oninput = () => { sliderTouched = Date.now(); $("#speed-val").textContent = speed.value + "%"; };
+  speed.onchange = () => {
+    sliderTouched = Date.now();
+    hold("speed", Number(speed.value));
+    gcode(`M220 S${speed.value}`);
+  };
+
   $("#btn-estop").onclick = async () => {
-    if (await confirmAction("Noodstop?", "Klipper stopt direct alles. Daarna moet de firmware opnieuw gestart worden.", "Noodstop")) {
+    if (await confirmAction("Noodstop geven?", "Klipper stopt meteen alle motoren en verwarming. Daarna moet je de printer herstarten.", "Noodstop")) {
       call("printer.emergency_stop", undefined, "Noodstop gegeven");
     }
   };
 
   // Bestanden
-  $("#files-refresh").onclick = loadFiles;
+  for (const b of $$("#src-seg button")) {
+    b.onclick = () => {
+      app.src = b.dataset.src;
+      for (const x of $$("#src-seg button")) x.classList.toggle("on", x === b);
+      renderFiles();
+    };
+  }
+  $("#files-search").oninput = () => renderFiles();
 
   // Console
   $("#console-form").addEventListener("submit", (e) => {
@@ -696,13 +988,13 @@ function bind() {
     const cmd = $("#console-cmd").value.trim();
     if (!cmd) return;
     $("#console-cmd").value = "";
-    gcode(cmd, true);
+    gcode(cmd);
   });
 
   // Instellingen
   $("#settings-btn").onclick = () => {
     $("#settings-relay").value = app.relayUrl;
-    $("#settings-info").textContent = app.printer ? "Printer is verbonden met de relay." : "Printer is nu niet verbonden.";
+    $("#settings-info").textContent = app.printer ? "De printer is verbonden met de relay." : "De printer is nu niet verbonden.";
     openSheet($("#settings-sheet"));
   };
   $("#settings-save").onclick = () => {
@@ -710,16 +1002,14 @@ function bind() {
     if (v && v !== app.relayUrl) {
       app.relayUrl = v;
       store.set("ke.relay", v);
-      if (app.ws) try { app.ws.close(); } catch {}
-      // Ander relay-adres = ander token nodig.
-      logout();
+      logout(); // ander relay-adres = opnieuw inloggen
       return;
     }
     closeSheet();
   };
   $("#logout-btn").onclick = logout;
 
-  // Camera uit als de app op de achtergrond gaat (scheelt data & quota)
+  // Camera uit als de app naar de achtergrond gaat; opnieuw verbinden bij terugkomst
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
       if (app.camOn) sendRaw({ t: "cam", on: false });
@@ -738,6 +1028,4 @@ bind();
 if (app.token && app.relayUrl) showApp();
 else showLogin();
 
-if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("sw.js").catch(() => {});
-}
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});

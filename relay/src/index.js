@@ -255,8 +255,17 @@ export class Hub extends DurableObject {
 
   fromPrinter(ws, a, msg) {
     if (typeof msg !== "string") {
-      // Camerabeeld: alleen naar apps die de camera open hebben.
-      for (const c of this.open("client")) if (c.deserializeAttachment()?.cam) this.send(c, msg);
+      // Binair: eerste byte is het type. 1 = camerabeeld, 2 = bestand voor één app.
+      const u8 = new Uint8Array(msg);
+      if (u8[0] === 1) {
+        for (const c of this.open("client")) if (c.deserializeAttachment()?.cam) this.send(c, msg);
+      } else if (u8[0] === 2 && u8.length >= 3) {
+        const hlen = (u8[1] << 8) | u8[2];
+        let head;
+        try { head = JSON.parse(new TextDecoder().decode(u8.subarray(3, 3 + hlen))); } catch { return; }
+        const c = this.open("client").find((x) => x.deserializeAttachment()?.id === head.c);
+        if (c) this.send(c, msg);
+      }
       return;
     }
     let m;
@@ -286,6 +295,9 @@ export class Hub extends DurableObject {
         return;
       }
       this.send(p, JSON.stringify({ t: "req", c: a.id, m: m.m }));
+    } else if (m.t === "file" && typeof m.path === "string" && m.path.length < 1024) {
+      const p = this.printer();
+      if (p) this.send(p, JSON.stringify({ t: "file", c: a.id, id: m.id, path: m.path }));
     } else if (m.t === "cam") {
       a.cam = !!m.on;
       ws.serializeAttachment(a);
