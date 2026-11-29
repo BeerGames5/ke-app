@@ -3,3 +3,4 @@ node_modules/
 relay/.dev.vars
 bridge/config.json
 *.log
+bridge/printer_key.txt
