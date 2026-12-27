@@ -397,6 +397,7 @@ async function loadTuneData() {
 //  Kalibraties
 // ---------------------------------------------------------------------
 const LONG = 850000;
+let calBusy = null;      // één kalibratie tegelijk, anders stapelt Klipper ze op
 const CALS = {
   mesh: ["Bed opnieuw meten?", "De printer homet en meet 25 punten. Dat duurt ongeveer 3 minuten. Het bed moet leeg zijn.", "G29", "Bed gemeten"],
   "pid-nozzle": ["Nozzle kalibreren?", "De nozzle wordt een paar keer verhit tot 220 °C. Raak hem niet aan.", "PID_CALIBRATE HEATER=extruder TARGET=220", "Nozzle gekalibreerd"],
@@ -473,7 +474,12 @@ function bindExtras() {
   for (const b of $$("[data-cal]")) {
     b.onclick = async () => {
       const [title, text, cmd, done] = CALS[b.dataset.cal];
-      if (await confirmAction(title, text, "Starten") && await gcode(cmd, b, LONG)) toast(done);
+      if (calBusy) return toast(`Nog bezig met "${calBusy}". Wacht tot dat klaar is.`, true);
+      if (!await confirmAction(title, text, "Starten") || calBusy) return;
+      calBusy = title.replace("?", "");
+      const label = b.textContent;
+      b.textContent = "Bezig";
+      try { if (await gcode(cmd, b, LONG)) toast(done); } finally { calBusy = null; b.textContent = label; }
     };
   }
   $("#btn-save-config").onclick = async (e) => {
