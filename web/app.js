@@ -685,11 +685,14 @@ function openTempSheet(heater) {
   openSheet($("#temp-sheet"));
 }
 
-function jog(dir, btn) {
+async function jog(dir, btn) {
   const axis = dir[0];
+  if (!String((app.status.toolhead || {}).homed_axes || "").includes(axis.toLowerCase())) return toast("Eerst homen, anders weet de printer niet waar hij is", true);
   const dist = ((dir[1] === "-" ? -1 : 1) * app.step).toFixed(2);
   const feed = axis === "Z" ? 600 : 6000;
-  return gcode(`G91\nG1 ${axis}${dist} F${feed}\nG90`, btn);
+  const ok = await gcode(`G91\nG1 ${axis}${dist} F${feed}\nG90`, btn);
+  if (!ok) gcode("G90");              // na een fout slaat Klipper de G90 over
+  return ok;
 }
 
 let sliderTouched = 0;

@@ -566,8 +566,6 @@ CALS = [
     ("mesh", "Bed meten", "25 punten, 3 min", "De printer homet en meet het bed op 25 punten. Het bed moet leeg zijn.", "G29"),
     ("pidn", "Nozzle", "op 220 \u00b0C, 5 min", "De nozzle wordt een paar keer heet, tot 220 \u00b0C. Raak hem niet aan.", "PID_CALIBRATE HEATER=extruder TARGET=220"),
     ("pidb", "Bedtemperatuur", "op 60 \u00b0C, 10 min", "Het bed wordt een paar keer warm, tot 60 \u00b0C.", "PID_CALIBRATE HEATER=heater_bed TARGET=60"),
-    ("shx", "Trillingen X", "schudt hard", "De printer homet en schudt een paar minuten hard. Het bed moet leeg zijn.", "INPUTSHAPER_X"),
-    ("shy", "Trillingen Y", "schudt hard", "De printer homet en schudt een paar minuten hard. Het bed moet leeg zijn.", "INPUTSHAPER_Y"),
 ]
 PER_PAGE = 5
 
@@ -1148,15 +1146,15 @@ class UI:
         c, p = self.c, self.p
         self.header("Kalibreren")
         for i, (key, name, sub, _, _) in enumerate(CALS):
-            y = 54 + i * 68
+            y = 54 + i * 110
             off = bool(p.busy) or self.printing()
-            box = (10, y, 262, y + 61)
+            box = (10, y, 262, y + 102)
             self.slab(box, 15, "off" if off else "down" if self.hit(box, "cal:" + key) else "key")
-            self.icon("bed" if key in ("mesh", "pidb") else "nozzle" if key == "pidn" else "wave", 36, y + 30, 24, c["mute"] if off else c["accent"])
-            self.label(62, y + 21, name, 17, c["dim"] if off else c["ink"])
-            self.label(62, y + 43, sub, 14, c["dim"], "l", False)
+            self.icon("bed" if key in ("mesh", "pidb") else "nozzle", 40, y + 51, 28, c["mute"] if off else c["accent"])
+            self.label(72, y + 40, name, 19, c["dim"] if off else c["ink"])
+            self.label(72, y + 65, sub, 15, c["dim"], "l", False)
             if p.busy == name:
-                self.label(250, y + 30, "Bezig", 15, c["accent"], "r")
+                self.label(250, y + 18, "Bezig", 15, c["accent"], "r")
         if p.get("configfile", "save_config_pending", False):
             self.button((10, 402, 262, 464), "cal:save", "Nieuwe waarden opslaan", kind="go", size=17, off=bool(p.busy))
         else:
@@ -1387,8 +1385,14 @@ class UI:
         elif kind == "jog":
             if self.printing():
                 return self.toast("Kan niet tijdens een print")
+            if arg[0].lower() not in str(p.get("toolhead", "homed_axes", "")):
+                return self.toast("Eerst homen")
             d = self.step if arg[1] == "+" else -self.step
-            p.gcode("G91\nG1 %s%.2f F%d\nG90" % (arg[0], d, 600 if arg[0] == "Z" else 6000), on_error=self.failed)
+
+            def undo(e):               # na een fout slaat Klipper de G90 over
+                p.gcode("G90")
+                self.failed(e)
+            p.gcode("G91\nG1 %s%.2f F%d\nG90" % (arg[0], d, 600 if arg[0] == "Z" else 6000), on_error=undo)
         elif name in ("homexy", "homez", "homeall", "motoff"):
             if self.printing():
                 return self.toast("Kan niet tijdens een print")

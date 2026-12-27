@@ -391,7 +391,7 @@ async function loadTuneData() {
     ["Staat aan", stats ? fmtDuration(stats.system_uptime) : null]]);
   if (objs) {
     const names = objs.objects.filter((o) => o.startsWith("gcode_macro ")).map((o) => o.slice(12))
-      .filter((n) => !n.startsWith("_") && !/^(M\d+|PRINTER_PARAM|STRUCTURE_PARAM|xyz_ready|AUTOTUNE_SHAPERS|PAUSE|RESUME|CANCEL_PRINT|FIRST_FLOOR.*|PRINT_CALIBRATION)$/i.test(n));
+      .filter((n) => !n.startsWith("_") && !/^(M\d+|PRINTER_PARAM|STRUCTURE_PARAM|xyz_ready|AUTOTUNE_SHAPERS|INPUTSHAPER.*|PAUSE|RESUME|CANCEL_PRINT|FIRST_FLOOR.*|PRINT_CALIBRATION)$/i.test(n));
     $("#macros").replaceChildren(...names.map((n) => el("button", {
       className: "chip", textContent: n,
       onclick: async (e) => {
@@ -525,8 +525,6 @@ const CALS = {
   mesh: ["Bed opnieuw meten?", "De printer homet en meet 25 punten. Dat duurt ongeveer 3 minuten. Het bed moet leeg zijn.", "G29", "Bed gemeten"],
   "pid-nozzle": ["Nozzle kalibreren?", "De nozzle wordt een paar keer verhit tot 220 °C. Raak hem niet aan.", "PID_CALIBRATE HEATER=extruder TARGET=220", "Nozzle gekalibreerd"],
   "pid-bed": ["Bed kalibreren?", "Het bed wordt een paar keer verhit tot 60 °C.", "PID_CALIBRATE HEATER=heater_bed TARGET=60", "Bed gekalibreerd"],
-  "shaper-x": ["Trillingen X meten?", "De printer homet en schudt een paar minuten hard heen en weer. Het bed moet leeg zijn.", "INPUTSHAPER_X", "Trillingen X gemeten"],
-  "shaper-y": ["Trillingen Y meten?", "De printer homet en schudt een paar minuten hard heen en weer. Het bed moet leeg zijn.", "INPUTSHAPER_Y", "Trillingen Y gemeten"],
 };
 
 // ---------------------------------------------------------------------
