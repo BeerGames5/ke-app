@@ -9,15 +9,20 @@
 //   hub -> app   {t:"hello", id, printer, moonraker} {t:"printer", online} {t:"moonraker", up}
 //                {t:"rpc", m:<antwoord of notificatie>}   binair = camerabeeld (JPEG)
 // Berichten tussen printer en Hub:
+//   app -> hub   {t:"push", op:"key"|"add"|"remove"|"test", ...}   hub -> app {t:"push", op, ...}
+//   printer -> hub {t:"push", id, title, body}   hub -> printer {t:"pushed", id}
 //   hub -> printer {t:"req", c:<clientId>, m:<json-rpc>}  {t:"clients", n, cam}
 //   printer -> hub {t:"res", c, m}  {t:"ntf", m}  {t:"moonraker", up}  binair = JPEG
 
 import { DurableObject } from "cloudflare:workers";
+import { checkSub, newVapid, sendPush } from "./push.js";
 
 const TOKEN_DAYS = 30;
 const MAX_FAILS = 8;
 const FAIL_WINDOW_MS = 15 * 60 * 1000;
 const MAX_CLIENT_MSG = 64 * 1024;
+const MAX_SUBS = 10;                                       // toestellen die meldingen krijgen
+const CONTACT = "https://beergames5.github.io/ke-app/";    // verplicht contactadres voor pushdiensten
 
 const enc = new TextEncoder();
 
@@ -223,6 +228,71 @@ export class Hub extends DurableObject {
     return json({ token: await makeToken(this.env), days: TOKEN_DAYS });
   }
 
+  // ---------- meldingen ----------
+  async vapid() {
+    let v = await this.ctx.storage.get("vapid");
+    if (!v) await this.ctx.storage.put("vapid", v = await newVapid());
+    return v;
+  }
+
+  async subs() {
+    // Na een nieuw wachtwoord tellen oude toestellen niet meer mee.
+    const pv = await passwordVersion(this.env);
+    const all = [...await this.ctx.storage.list({ prefix: "sub:" })];
+    const old = all.filter(([, s]) => s.pv !== pv).map(([k]) => k);
+    if (old.length) await this.ctx.storage.delete(old);
+    return all.filter(([, s]) => s.pv === pv);
+  }
+
+  async deliver(list, msg) {
+    const vapid = await this.vapid();
+    return Promise.all(list.map(async ([key, sub]) => {
+      const r = await sendPush(vapid, sub, msg, CONTACT);
+      if (r.gone) await this.ctx.storage.delete(key);
+      if (!r.ok) console.log("melding mislukt", new URL(sub.endpoint).hostname, r.status);
+      return r;
+    }));
+  }
+
+  // De brug stuurt opnieuw tot hij antwoord krijgt; een id wordt maar één keer bezorgd.
+  async pushFromPrinter(ws, m) {
+    const id = String(m.id || "").slice(0, 100);
+    if (!id) return;
+    const done = (await this.ctx.storage.get("pushed")) || [];
+    if (!done.includes(id)) {
+      await this.ctx.storage.put("pushed", [id, ...done].slice(0, 30));
+      await this.deliver(await this.subs(), { id, title: String(m.title || "").slice(0, 100), body: String(m.body || "").slice(0, 300) });
+    }
+    this.send(ws, JSON.stringify({ t: "pushed", id }));
+  }
+
+  async pushFromClient(ws, m) {
+    const op = String(m.op), reply = (o) => this.send(ws, JSON.stringify({ t: "push", op, ...o }));
+    const keyOf = async (endpoint) => "sub:" + (await hmac(this.env.TOKEN_SECRET, String(endpoint))).slice(0, 24);
+    if (op === "key") return reply({ key: (await this.vapid()).pub });
+    if (op === "add") {
+      const sub = checkSub(m.sub || {}, this.env.PUSH_TEST_HOST);
+      if (!sub) return reply({ error: "Dit toestel wordt niet ondersteund" });
+      const key = await keyOf(sub.endpoint), list = await this.subs();
+      if (!list.some(([k]) => k === key) && list.length >= MAX_SUBS) {
+        list.sort((a, b) => a[1].at - b[1].at);
+        await this.ctx.storage.delete(list[0][0]);
+      }
+      await this.ctx.storage.put(key, { ...sub, pv: await passwordVersion(this.env), at: Date.now() });
+      return reply({ ok: true });
+    }
+    if (op === "remove") {
+      await this.ctx.storage.delete(await keyOf(m.endpoint));
+      return reply({ ok: true });
+    }
+    if (op === "test") {
+      const key = await keyOf(m.endpoint), one = (await this.subs()).filter(([k]) => k === key);
+      if (!one.length) return reply({ error: "zet meldingen uit en weer aan" });
+      const [res] = await this.deliver(one, { id: "test-" + Date.now(), title: "Het werkt", body: "Zo krijg je bericht als een print klaar is." });
+      return reply(res.ok ? { ok: true } : { error: "de pushdienst weigerde (" + (res.status || "geen antwoord") + ")" });
+    }
+  }
+
   // ---------- websockets ----------
   acceptPrinter() {
     for (const old of this.open("printer")) {
@@ -275,6 +345,8 @@ export class Hub extends DurableObject {
       if (c) this.send(c, JSON.stringify({ t: "rpc", m: m.m }));
     } else if (m.t === "ntf") {
       this.broadcast({ t: "rpc", m: m.m });
+    } else if (m.t === "push") {
+      return this.pushFromPrinter(ws, m);
     } else if (m.t === "moonraker") {
       a.moonraker = !!m.up;
       ws.serializeAttachment(a);
@@ -298,6 +370,8 @@ export class Hub extends DurableObject {
     } else if (m.t === "file" && typeof m.path === "string" && m.path.length < 1024) {
       const p = this.printer();
       if (p) this.send(p, JSON.stringify({ t: "file", c: a.id, id: m.id, path: m.path }));
+    } else if (m.t === "push") {
+      return this.pushFromClient(ws, m);
     } else if (m.t === "cam") {
       a.cam = !!m.on;
       ws.serializeAttachment(a);

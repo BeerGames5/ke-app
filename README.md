@@ -12,7 +12,7 @@ De printer belt zelf naar buiten, dus thuis hoeft er niets open te staan.
 |-----------|--------------------------------------------------------------------------|
 | `web/`    | De app (PWA, geen build-stap). Komt op GitHub Pages.                     |
 | `relay/`  | Cloudflare Worker + Durable Object: login en doorgeefluik.               |
-| `bridge/` | Programma's voor de printer: `ke_bridge.py` (verbinding), `ke_model.py` (3D-model van gcode) en `ke_screen.py` (extra schermen op het display). |
+| `bridge/` | Programma's voor de printer: `ke_bridge.py` (verbinding), `ke_model.py` (3D-model van gcode), `ke_screen.py` (eigen startscherm op het display) en `ke_theme.py` (kleuren). |
 | `tools/`  | Testhulpjes: nep-Moonraker, lokale webserver, icoongenerator.            |
 
 ## Lokaal testen
@@ -31,14 +31,25 @@ Met `GCODES=<map>` speelt de nep-printer echte gcode-bestanden af, zodat het liv
 lijnen en hun plek in het gcode-bestand. Klipper meldt via `virtual_sdcard.file_position` waar hij is, dus de
 app en het printerscherm tekenen precies wat er al ligt. Modellen staan in `/usr/data/ke-bridge/modellen`.
 
-## Extra schermen op de printer
+## Startscherm op de printer
 
 `ke_screen.py` verandert niets aan de software van Creality. Het tekent op de tweede pagina van het
 schermgeheugen, die Creality niet gebruikt, en schakelt daarnaartoe om.
 
-- Tijdens een print verschijnt het live model na een minuut zonder aanraking.
-- Houd het Creality-logo linksboven even vast om het zelf te openen. **Terug** brengt je terug.
+- Verschijnt na het opstarten, en 45 seconden nadat je Creality's beginscherm voor het laatst aanraakte.
+- Of meteen: houd het Creality-logo linksboven even vast. **Creality-menu** brengt je terug.
+- Komt Creality zelf met een melding, dan schakelt het vanzelf terug.
 - Uitzetten: `/etc/init.d/S99ke_screen stop`. Blijvend: verwijder `/etc/init.d/S99ke_screen`.
+
+App en printerscherm kleuren mee met de filamentkleur die je kiest (Moonraker-database, `ke_app/kleur`).
+
+## Meldingen
+
+Moonraker meldt een afgelopen print aan `ke_bridge.py`, die het doorgeeft aan de relay. De relay versleutelt
+het bericht en stuurt het via Web Push naar je toestel. Het sleutelpaar daarvoor maakt de relay zelf, eenmalig.
+Aanzetten kan in de app bij Instellingen; op een iPhone moet de app op het beginscherm staan.
+
+Testen: `node tools/test-push.mjs` (uitleg bovenin het bestand).
 
 ## Geheimen van de relay
 

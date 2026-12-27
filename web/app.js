@@ -35,9 +35,10 @@ const SUBSCRIBE = {
 };
 
 const STATE_LABEL = {
-  standby: "Klaar", printing: "Bezig met printen", paused: "Gepauzeerd",
-  complete: "Print klaar", cancelled: "Gestopt", error: "Fout",
+  standby: "Klaar om te printen", printing: "Bezig met printen", paused: "Gepauzeerd",
+  complete: "Print is klaar", cancelled: "Print gestopt", error: "Print mislukt",
 };
+const TITLES = { home: "Printer", control: "Bedienen", tune: "Afstellen", files: "Bestanden", console: "Console" };
 
 const app = {
   relayUrl: (store.get("ke.relay") || (window.KE_CONFIG && window.KE_CONFIG.relayUrl) || "").replace(/\/+$/, ""),
@@ -106,7 +107,7 @@ function startOfDay(d) { const x = new Date(d); x.setHours(0, 0, 0, 0); return x
 
 // Bestandsnaam leesbaar maken: map, extensie en "CE3V3KE_" weg.
 function niceName(path) {
-  return String(path || "").split("/").pop().replace(/\.gcode$/i, "").replace(/^CE3V3KE_\s*-?\s*/i, "").trim() || path;
+  return String(path || "").split("/").pop().replace(/\.gcode$/i, "").replace(/^CE3V3KE_\s*-?\s*/i, "").replace(/_+/g, " ").trim() || path;
 }
 
 function deepMerge(target, src) {
@@ -296,7 +297,11 @@ function onBinary(buf) {
 
 function onRelayMessage(m) {
   switch (m.t) {
+    case "push":
+      if (window.onPushMessage) onPushMessage(m);
+      break;
     case "hello":
+      if (window.pushSync) pushSync();
       app.printer = !!m.printer;
       app.moonraker = !!m.moonraker;
       updateConn();
@@ -424,36 +429,37 @@ function render() {
   const progress = Math.max(0, Math.min(1, (s.virtual_sdcard && s.virtual_sdcard.progress) || (s.display_status && s.display_status.progress) || 0));
   const showPct = active || state === "complete";
   const shown = state === "complete" ? 1 : progress;
-  $("#job").classList.toggle("active", active);
-  $("#job-pct").textContent = showPct ? Math.floor(shown * 100) : "–";
-  $("#model-fill").style.clipPath = `inset(${((1 - (showPct ? shown : 0)) * 100).toFixed(1)}% 0 0 0)`;
-  $("#model-nozzle").style.top = `${((1 - shown) * 100).toFixed(1)}%`;
-
-  const st = $("#job-state");
-  st.className = "state " + state;
-  $("span", st).textContent = STATE_LABEL[state] || state;
-  $("#job-file").textContent = ps.filename ? niceName(ps.filename) : "Klaar voor een print";
+  const job = $("#job");
+  job.classList.toggle("active", active);
+  job.classList.toggle("done", state === "complete");
+  $("#job-pct").textContent = Math.floor(shown * 100);
+  $("#job-bar").style.width = (shown * 100).toFixed(2) + "%";
+  $("#model-fill").style.clipPath = `inset(${((1 - (showPct ? shown : 1)) * 100).toFixed(1)}% 0 0 0)`;
+  $("#job-state").textContent = STATE_LABEL[state] || state;
+  const file = ps.filename && (active || state === "complete") ? ps.filename : app.lastJob;
+  job.classList.toggle("empty", !file);
+  $("#job-file").textContent = file ? niceName(file) : "Ender 3 V3 KE";
+  $("#btn-again").hidden = !file;
 
   const dur = ps.print_duration;
-  $("#job-elapsed").textContent = active ? fmtDuration(dur) : "–";
-  if (active && progress > 0.01 && dur > 0) {
+  let when = STATE_LABEL[state], sub = "";
+  if (state === "complete") sub = "in " + fmtDuration(dur);
+  else if (active) {
     // Begin vooral op de schatting van de slicer, later op het echte tempo.
     const est = app.jobMeta && app.jobMeta.estimated_time;
-    const own = dur / progress - dur;
-    const left = est ? own * progress + Math.max(0, est - dur) * (1 - progress) : own;
-    $("#job-left").textContent = fmtDuration(left);
-    $("#job-eta").textContent = fmtClock(new Date(Date.now() + left * 1000));
-  } else {
-    $("#job-left").textContent = "–";
-    $("#job-eta").textContent = "–";
+    const own = progress > 0.01 && dur > 0 ? dur / progress - dur : null;
+    const left = own == null ? (est ? Math.max(0, est - (dur || 0)) : null) : est ? own * progress + Math.max(0, est - dur) * (1 - progress) : own;
+    if (left == null) when = "Begint", sub = "";
+    else if (state === "paused") sub = "nog " + fmtDuration(left);
+    else { when = "nog " + fmtDuration(left); sub = "klaar om " + fmtClock(new Date(Date.now() + left * 1000)); }
   }
-  const info = ps.info || {}, sd = s.virtual_sdcard || {};
-  $("#job-layer").textContent = app.liveLayers || (info.total_layer ? `${info.current_layer || 0}/${info.total_layer}` : sd.layer_count ? `${sd.layer || 0}/${sd.layer_count}` : "–");
+  $("#job-left").textContent = when;
+  $("#job-eta").textContent = sub;
   $("#btn-pause").hidden = state !== "printing";
   $("#btn-resume").hidden = state !== "paused";
 
-  if (ps.filename !== app.jobFile) {
-    app.jobFile = ps.filename || null;
+  if ((file || null) !== app.jobFile) {
+    app.jobFile = file || null;
     setModelImage(app.jobFile);
     app.jobMeta = null;
     if (app.jobFile) { const f = app.jobFile; getMeta(f).then((m) => { if (app.jobFile === f) app.jobMeta = m; }); }
@@ -461,8 +467,8 @@ function render() {
   if (window.renderExtras) renderExtras(state, active, shown);
 
   // --- temperaturen
-  renderHeater("#h-extruder", "extruder", 300);
-  renderHeater("#h-bed", "heater_bed", 110);
+  renderHeater("#h-extruder", "extruder");
+  renderHeater("#h-bed", "heater_bed");
 
   // --- positie
   const pos = (s.toolhead && s.toolhead.position) || [];
@@ -472,7 +478,6 @@ function render() {
   bs[0].textContent = f(pos[0]); bs[1].textContent = f(pos[1]); bs[2].textContent = f(pos[2]);
   const he = $("#homed");
   he.textContent = homed === "xyz" ? "gehomed" : homed ? "gehomed: " + homed.toUpperCase() : "niet gehomed";
-  he.classList.toggle("ok", homed === "xyz");
 
   // --- ventilator & snelheid (niet overschrijven terwijl je schuift)
   if (Date.now() - sliderTouched > 1200) {
@@ -488,8 +493,15 @@ function render() {
     }
   }
 
+  paintRanges();
+
   const t = (s.extruder || {}).temperature || 0;
   $("#extrude-hint").textContent = t >= 170 ? `Nozzle is ${Math.round(t)} °C, klaar om te extruderen.` : `De nozzle moet minstens 170 °C zijn (nu ${Math.round(t)} °C).`;
+}
+
+// Het gevulde deel van een schuif.
+function paintRanges() {
+  for (const el of $$('input[type="range"]')) el.style.setProperty("--p", ((el.value - el.min) / Math.max(1, el.max - el.min)) * 100 + "%");
 }
 
 // De KE stuurt de ventilator met een minimum (fan0_min). Omrekenen naar
@@ -503,14 +515,13 @@ function fanPercent() {
   return Math.max(0, Math.min(100, Math.round((tmp / 255) * 100)));
 }
 
-function renderHeater(sel, key, max) {
+function renderHeater(sel, key) {
   const h = app.status[key];
   if (!h) return;
   const el = $(sel);
   const target = held("t:" + key, Math.round(h.target || 0), 0.5);
   $(".h-now b", el).textContent = h.temperature == null ? "–" : Math.round(h.temperature);
-  $(".h-target", el).textContent = target ? `naar ${target} °C` : "uit";
-  $(".h-bar i", el).style.width = Math.min(100, ((h.temperature || 0) / max) * 100) + "%";
+  $(".h-target", el).textContent = target ? `van ${target}°` : "uit";
   el.classList.toggle("on", target > 0);
 }
 
@@ -577,10 +588,8 @@ async function thumbFor(path, modified) {
 }
 
 async function setModelImage(path) {
-  const model = $("#model");
   const img = $("#model-img");
   const ghost = $("#model-ghost");
-  model.classList.remove("has-img");
   img.removeAttribute("src");
   ghost.removeAttribute("src");
   if (!path) return;
@@ -589,7 +598,6 @@ async function setModelImage(path) {
   if (url && app.jobFile === path) {
     img.src = url;
     ghost.src = url;
-    model.classList.add("has-img");
   }
 }
 
@@ -723,7 +731,6 @@ async function loadRowThumb(li) {
   img.alt = "";
   img.src = url;
   box.appendChild(img);
-  box.classList.add("has-img");
 }
 
 function renderFiles() {
@@ -742,7 +749,6 @@ function renderFiles() {
     li.dataset.modified = f.modified || "";
     const thumb = document.createElement("div");
     thumb.className = "f-thumb";
-    thumb.innerHTML = '<div class="stack"></div>';
     const main = document.createElement("div");
     main.className = "f-main";
     const name = document.createElement("div");
@@ -773,7 +779,6 @@ function renderFiles() {
 
 async function openFileSheet(f) {
   const sheetThumb = $("#fs-thumb");
-  sheetThumb.classList.remove("has-img");
   $("img", sheetThumb)?.remove();
   $("#fs-name").textContent = niceName(f.path);
   $("#fs-where").textContent = (isUsb(f.path) ? "USB-stick" : "Printer") + ", " + fmtWhen(f.modified) + ", " + fmtSize(f.size);
@@ -799,7 +804,6 @@ async function openFileSheet(f) {
     img.alt = "";
     img.src = url;
     sheetThumb.appendChild(img);
-    sheetThumb.classList.add("has-img");
   }
   if (meta) {
     const rows = [
@@ -840,6 +844,8 @@ function logConsole(text, cls) {
 function showTab(name) {
   for (const t of $$(".tab")) t.hidden = t.dataset.tab !== name;
   for (const b of $$(".tabbar button")) b.classList.toggle("on", b.dataset.go === name);
+  $("#title").textContent = TITLES[name];
+  $("#app").dataset.view = name;
   if (name === "files") loadFiles();
   if (window.onTab) onTab(name);
   window.scrollTo(0, 0);
@@ -856,11 +862,13 @@ function showLogin(err) {
 function showApp() {
   $("#login").hidden = true;
   $("#app").hidden = false;
+  if (!$("#app").dataset.view) $("#app").dataset.view = "home";
   updateConn();
   connect();
 }
 
-function logout() {
+async function logout() {
+  if (window.pushOff) await Promise.race([pushOff().catch(() => {}), new Promise((r) => setTimeout(r, 1500))]);
   app.token = null;
   store.set("ke.token", null);
   if (app.ws) try { app.ws.close(); } catch {}
@@ -922,6 +930,8 @@ function bind() {
     }
   };
   $("#btn-choose").onclick = () => showTab("files");
+  $("#btn-again").onclick = () => app.jobFile && openFileSheet({ path: app.jobFile, ...(app.jobMeta || {}) });
+  document.addEventListener("input", (e) => { if (e.target.type === "range") paintRanges(); });
 
   // Camera
   $("#cam-toggle").onclick = () => setCamera(!app.camOn);
@@ -1014,6 +1024,7 @@ function bind() {
   $("#settings-btn").onclick = () => {
     $("#settings-relay").value = app.relayUrl;
     $("#settings-info").textContent = app.printer ? "De printer is verbonden met de relay." : "De printer is nu niet verbonden.";
+    if (window.pushSync) pushSync();
     openSheet($("#settings-sheet"));
   };
   $("#settings-save").onclick = () => {
@@ -1026,7 +1037,7 @@ function bind() {
     }
     closeSheet();
   };
-  $("#logout-btn").onclick = logout;
+  $("#logout-btn").onclick = () => logout();
 
   // Camera uit als de app naar de achtergrond gaat; opnieuw verbinden bij terugkomst
   document.addEventListener("visibilitychange", () => {

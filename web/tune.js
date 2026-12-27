@@ -80,6 +80,9 @@ async function startLive(path) {
   live.path = path;
   app.liveLayers = null;
   $("#live-view").hidden = true;
+  $("#live-full").hidden = true;
+  $("#job").classList.remove("has-3d");
+  $("#live-tag").textContent = "";
   const load = $("#live-load");
   if (!path) { load.hidden = true; if (live.view) live.view.setModel(null); return; }
   load.hidden = false;
@@ -89,17 +92,20 @@ async function startLive(path) {
     const model = await getModel(path, meta && meta.modified, (t) => { if (live.path === path) load.textContent = t; });
     if (!model || live.path !== path) return;
     $("#live-view").hidden = false;
+    $("#live-full").hidden = false;
     $("#job").classList.add("has-3d");
     if (!live.view) {
       live.view = makeView($("#live-canvas"));
       if (!live.view) throw new Error("Deze telefoon kan geen 3D tonen");
     }
+    live.view.live = false;
     live.view.setModel(model);
     load.hidden = true;
     scheduleRender();
   } catch (e) {
     if (live.path !== path) return;
-    $("#live-view").hidden = true;
+    $("#live-view").hidden = $("#live-full").hidden = true;
+    $("#job").classList.remove("has-3d");
     load.textContent = "Geen 3D-model: " + e.message;
     live.failedAt = Date.now();
   }
@@ -203,26 +209,28 @@ function drawTemps() {
   g.clearRect(0, 0, w, h);
   const peak = Math.max(60, ...temps.extruder, ...temps.heater_bed, (app.status.extruder || {}).target || 0);
   const top = Math.ceil((peak * 1.08) / 50) * 50;
-  const X = (i, n) => 30 + ((HIST - n + i) / (HIST - 1)) * (w - 34);
+  const X = (i, n) => 34 + ((HIST - n + i) / (HIST - 1)) * (w - 36);
   const Y = (v) => h - 6 - (v / top) * (h - 14);
-  g.font = "12px Barlow, sans-serif";
+  const css = getComputedStyle(document.documentElement), v = (n) => css.getPropertyValue(n).trim();
+  const ink = v("--hot"), line = v("--line"), dim = v("--dim"), stage = "#e9a02c";
+  g.font = "13px Onest, sans-serif";
   g.textBaseline = "middle";
-  for (const v of [0, top / 2, top]) {
-    g.strokeStyle = "rgba(147,161,175,.16)";
-    g.beginPath(); g.moveTo(30, Y(v)); g.lineTo(w - 4, Y(v)); g.stroke();
-    g.fillStyle = "#93a1af";
-    g.fillText(String(Math.round(v)), 0, Y(v));
+  for (const t of [0, top / 2, top]) {
+    g.strokeStyle = line;
+    g.beginPath(); g.moveTo(34, Y(t)); g.lineTo(w, Y(t)); g.stroke();
+    g.fillStyle = dim;
+    g.fillText(String(Math.round(t)), 0, Y(t));
   }
-  for (const [k, col] of [["heater_bed", "#52b6f5"], ["extruder", "#ff7a45"]]) {
+  for (const [k, col] of [["heater_bed", stage], ["extruder", ink]]) {
     const target = (app.status[k] || {}).target;
     if (target) {
-      g.strokeStyle = col; g.globalAlpha = 0.4; g.setLineDash([3, 4]); g.lineWidth = 1;
-      g.beginPath(); g.moveTo(30, Y(target)); g.lineTo(w - 4, Y(target)); g.stroke();
+      g.strokeStyle = col; g.globalAlpha = 0.6; g.setLineDash([2, 5]); g.lineWidth = 1.5;
+      g.beginPath(); g.moveTo(34, Y(target)); g.lineTo(w, Y(target)); g.stroke();
       g.setLineDash([]); g.globalAlpha = 1;
     }
     const a = temps[k];
     if (a.length < 2) continue;
-    g.strokeStyle = col; g.lineWidth = 2; g.lineJoin = "round";
+    g.strokeStyle = col; g.lineWidth = 3; g.lineJoin = "round";
     g.beginPath();
     a.forEach((v, i) => (i ? g.lineTo(X(i, a.length), Y(v)) : g.moveTo(X(i, a.length), Y(v))));
     g.stroke();
@@ -304,12 +312,12 @@ function renderMesh() {
   // Tijdens homen wist Klipper de meting even; dan de vorige laten staan.
   if (!m.length || !m[0].length) { if (!meshKey) $("#mesh-hint").textContent = "Nog geen meting. Meet het bed om de hoogteverschillen te zien."; return; }
   meshKey = key;
-  const all = m.flat(), lo = Math.min(...all), hi = Math.max(...all), mid = (lo + hi) / 2, half = Math.max(0.05, (hi - lo) / 2);
+  const all = m.flat(), lo = Math.min(...all), hi = Math.max(...all);
   const box = $("#mesh");
   box.style.gridTemplateColumns = `repeat(${m[0].length}, 1fr)`;
   box.replaceChildren(...[...m].reverse().flat().map((v) => {
-    const t = (v - mid) / half, a = Math.abs(t) * 0.75 + 0.06;
-    return el("span", { textContent: (v > 0 ? "+" : v < 0 ? "−" : "") + nl(Math.abs(v)), style: `background:rgba(${t > 0 ? "255,122,69" : "82,182,245"},${a.toFixed(2)})` });
+    const t = (v - lo) / Math.max(0.05, hi - lo);
+    return el("span", { textContent: (v > 0 ? "+" : v < 0 ? "−" : "") + nl(Math.abs(v)), style: `background:color-mix(in srgb, var(--hot) ${Math.round(Math.max(0, t * 2 - 1) * 100)}%, color-mix(in srgb, var(--cool) ${Math.round(Math.max(0, 1 - t * 2) * 100)}%, #f3f4f6))` });
   }));
   const r = hi - lo;
   $("#mesh-range").textContent = nl(r) + " mm verschil";
@@ -356,7 +364,7 @@ const JOB_STATUS = { completed: "Gelukt", cancelled: "Gestopt", error: "Fout", k
 async function loadTuneData() {
   const quiet = (p) => p.catch(() => null);
   const [tot, hist, stats, dir, objs] = await Promise.all([
-    quiet(rpc("server.history.totals")), quiet(rpc("server.history.list", { limit: 12 })),
+    quiet(rpc("server.history.totals")), quiet(rpc("server.history.list", { limit: 200, order: "desc" })),
     quiet(rpc("machine.proc_stats")), quiet(rpc("server.files.get_directory", { path: "gcodes", extended: false })),
     quiet(rpc("printer.objects.list"))]);
   if (tot && tot.job_totals) {
@@ -365,9 +373,11 @@ async function loadTuneData() {
       ["Filament", nl(t.total_filament_used / 1000, 0) + " m"], ["Langste print", fmtDuration(t.longest_print)]]);
   }
   if (hist) {
-    $("#history").replaceChildren(...hist.jobs.map((j) => el("li", {
+    costJobs = hist.jobs;
+    renderCosts();
+    $("#history").replaceChildren(...hist.jobs.slice(0, 12).map((j) => el("li", {
       onclick: () => (j.exists === false ? toast("Dit bestand staat niet meer op de printer", true) : openFileSheet({ path: j.filename, modified: (j.metadata || {}).modified, size: (j.metadata || {}).size })),
-    }, el("div", {}, el("b", { textContent: niceName(j.filename) }), el("span", { textContent: `${fmtWhen(j.start_time)}, ${fmtDuration(j.print_duration)}` })),
+    }, el("div", {}, el("b", { textContent: niceName(j.filename) }), el("span", { textContent: `${fmtWhen(j.start_time)}, ${fmtDuration(j.print_duration)}, ${euro(jobCost(j).total)}` })),
     el("em", { className: j.status, textContent: JOB_STATUS[j.status] || j.status }))));
     if (!hist.jobs.length) $("#history").replaceChildren(el("li", { textContent: "Nog geen prints" }));
   }
@@ -394,6 +404,119 @@ async function loadTuneData() {
 }
 
 // ---------------------------------------------------------------------
+//  Tegels op het beginscherm
+// ---------------------------------------------------------------------
+const MODES = [["Stil", 60, "Rustig en zuinig, bijvoorbeeld 's nachts"], ["Normaal", 100, "Zoals je slicer het bedoelde"], ["Sport", 125, "Een kwart sneller"], ["Turbo", 150, "Zo snel mogelijk, iets minder mooi"]];
+const speedNow = () => held("speed", Math.round(((app.status.gcode_move || {}).speed_factor || 1) * 100), 1);
+const zNow = () => held("z", ((app.status.gcode_move || {}).homing_origin || [])[2] || 0, 0.004);
+const signed = (v) => (v > 0.001 ? "+" : v < -0.001 ? "−" : "") + nl(Math.abs(v));
+
+function renderTiles() {
+  const s = app.status, set = (id, val, sub, cls = {}) => {
+    const t = $(id);
+    $("span > b", t).textContent = val;
+    $("em", t).textContent = sub;
+    for (const [k, on] of Object.entries(cls)) t.classList.toggle(k, on);
+  };
+  const fan = held("fan", fanPercent(), 3), sp = speedNow(), mode = MODES.find((m) => m[1] === sp), fil = s["filament_switch_sensor filament_sensor"];
+  set("#t-fan", fan ? fan + "%" : "Uit", "", { on: fan > 0 });
+  set("#t-mode", sp + "%", mode ? mode[0] : "Eigen");
+  set("#t-z", signed(zNow()), "mm");
+  set("#t-fil", !fil ? "–" : fil.filament_detected ? "Zit erin" : "Op", "", { alert: !!fil && !fil.filament_detected });
+  if (quickRender && !$("#quick-sheet").hidden) quickRender();
+}
+
+let quickRender = null;
+function openQuick(title, text, build) {
+  $("#quick-title").textContent = title;
+  $("#quick-text").textContent = text;
+  const body = $("#quick-body");
+  body.replaceChildren();
+  quickRender = build(body) || null;
+  if (quickRender) quickRender();
+  openSheet($("#quick-sheet"));
+}
+
+function setSpeed(pct) {
+  hold("speed", pct);
+  scheduleRender();
+  return gcode(`M220 S${pct}`);
+}
+function nudgeZ(d, btn) {
+  if (!String((app.status.toolhead || {}).homed_axes || "").includes("z")) return toast("Kan pas als de printer gehomed is, dus tijdens een print", true);
+  const now = zNow();
+  if (Math.abs(now + d) > 1) return toast("Verder dan 1 mm is niet veilig", true);
+  hold("z", now + d);
+  scheduleRender();
+  gcode(`SET_GCODE_OFFSET Z_ADJUST=${d} MOVE=1`, btn).then((ok) => { if (!ok) delete holds.z; });
+}
+
+function bindTiles() {
+  $("#t-fan").onclick = () => openQuick("Ventilator", "Koelt het filament dat net gelegd is.", (box) => {
+    const btns = [0, 25, 50, 75, 100].map((p) => el("button", { textContent: p ? p + "%" : "Uit", onclick: () => {
+      hold("fan", p);
+      scheduleRender();
+      gcode(p ? `M106 S${Math.round(p * 2.55)}` : "M107");
+    } }));
+    box.append(el("div", { className: "choices cols" }, ...btns));
+    return () => { const f = held("fan", fanPercent(), 3); btns.forEach((b, i) => b.classList.toggle("on", Math.abs(f - i * 25) < 3)); };
+  });
+  $("#t-mode").onclick = () => openQuick("Printstand", "Past de snelheid van de hele print aan.", (box) => {
+    const btns = MODES.map(([name, pct, why]) => el("button", { onclick: () => setSpeed(pct) }, el("div", {}, name, el("br"), el("small", { textContent: why })), el("span", { textContent: pct + "%" })));
+    box.append(el("div", { className: "choices" }, ...btns));
+    return () => btns.forEach((b, i) => b.classList.toggle("on", MODES[i][1] === speedNow()));
+  });
+  $("#t-z").onclick = () => openQuick("Nozzle-hoogte", "Min is dichter op het bed. Doe kleine stapjes tijdens de eerste laag.", (box) => {
+    const out = el("p", { className: "big-value" });
+    box.append(out, el("div", { className: "z-btns" }, ...[-0.05, -0.01, 0.01, 0.05].map((d) => el("button", { className: "btn", textContent: signed(d), onclick: (e) => nudgeZ(d, e.currentTarget) }))));
+    return () => { out.textContent = signed(zNow()) + " mm"; };
+  });
+  $("#t-fil").onclick = () => showTab("control");
+  $("#btn-swap").onclick = async (e) => {
+    const b = e.currentTarget;
+    if (await confirmAction("Filament wisselen?", "De print pauzeert en het filament komt eruit. Steek daarna het nieuwe erin, kies Laden en dan Hervatten.", "Wisselen")) gcode("M600", b, LONG);
+  };
+  $("#cost-edit").onclick = () => {
+    $("#cost-kg").value = prices.kg;
+    $("#cost-kwh").value = prices.kwh;
+    openSheet($("#cost-sheet"));
+  };
+  $("#cost-save").onclick = () => {
+    const kg = Number($("#cost-kg").value), kwh = Number($("#cost-kwh").value);
+    if (!(kg >= 0 && kwh >= 0)) return toast("Vul twee bedragen in", true);
+    prices = { kg, kwh };
+    closeSheet();
+    renderCosts();
+    rpc("server.database.post_item", { namespace: "ke_app", key: "prijzen", value: prices }).then(() => toast("Prijzen opgeslagen"), (err) => toast(err.message, true));
+  };
+}
+
+// ---------------------------------------------------------------------
+//  Verbruik en kosten
+// ---------------------------------------------------------------------
+const WATT = 110;                       // gemiddeld tijdens het printen, een schatting
+let prices = { kg: 20, kwh: 0.3 };
+let costJobs = [];
+const euro = (v) => "€ " + nl(v);
+
+function jobCost(j) {
+  const m = j.metadata || {}, mm = j.filament_used || 0;
+  const perMm = m.filament_weight_total && m.filament_total ? m.filament_weight_total / m.filament_total : 0.00298;   // PLA 1,75 mm
+  const gram = mm * perMm, kwh = ((j.print_duration || 0) / 3600) * WATT / 1000;
+  return { gram, kwh, total: (gram / 1000) * prices.kg + kwh * prices.kwh };
+}
+function renderCosts() {
+  const from = new Date(); from.setDate(1); from.setHours(0, 0, 0, 0);
+  const sum = { gram: 0, kwh: 0, total: 0, n: 0 };
+  for (const j of costJobs) if (j.start_time * 1000 >= from) { const c = jobCost(j); sum.gram += c.gram; sum.kwh += c.kwh; sum.total += c.total; sum.n++; }
+  setRows("#costs", [["Deze maand", euro(sum.total)], ["Prints", String(sum.n)], ["Filament", Math.round(sum.gram) + " g"], ["Stroom", nl(sum.kwh, 1) + " kWh"]]);
+}
+async function loadCostPrefs() {
+  const c = await rpc("server.database.get_item", { namespace: "ke_app", key: "prijzen" }).catch(() => null);
+  if (c && c.value && c.value.kg >= 0 && c.value.kwh >= 0) { prices = c.value; renderCosts(); }
+}
+
+// ---------------------------------------------------------------------
 //  Kalibraties
 // ---------------------------------------------------------------------
 const LONG = 850000;
@@ -411,7 +534,32 @@ const CALS = {
 // ---------------------------------------------------------------------
 function onSubscribed() {
   loadTemps();
+  loadColour();
+  loadCostPrefs();
+  loadLastJob();
   if (!$('[data-tab="tune"]').hidden) loadTuneData();
+}
+
+async function loadLastJob() {
+  const h = await rpc("server.history.list", { limit: 10, order: "desc" }).catch(() => null);
+  const j = h && h.jobs.find((x) => x.exists !== false);
+  app.lastJob = j ? j.filename : null;
+  scheduleRender();
+}
+
+// De filamentkleur staat op de printer, zodat het printerscherm dezelfde gebruikt.
+async function loadColour() {
+  const c = await rpc("server.database.get_item", { namespace: "ke_app", key: "kleur" }).catch(() => null);
+  if (c && Theme.valid(c.value) && c.value !== Theme.hex) setColour(c.value, false);
+}
+function setColour(hex, send = true) {
+  Theme.apply(hex);
+  store.set("ke.kleur", Theme.hex);
+  for (const b of $$("#swatches button")) b.setAttribute("aria-pressed", String(b.dataset.hex === Theme.hex));
+  $("#own-colour").value = Theme.hex;
+  drawTemps();
+  for (const v of [live.view, full.view]) if (v) v.touch();
+  if (send) rpc("server.database.post_item", { namespace: "ke_app", key: "kleur", value: Theme.hex }).catch(() => toast("De printer kreeg de kleur niet door", true));
 }
 
 function onTab(name) {
@@ -421,25 +569,40 @@ function onTab(name) {
 
 function renderExtras(state, active, progress) {
   sampleTemps();
-  const file = (app.status.print_stats || {}).filename || null;
-  const want = file && (active || state === "complete") ? file : null;
+  const following = active || state === "complete";
+  const want = app.jobFile;
+  if (following !== live.following) { live.following = following; if (live.view) { live.view.live = false; live.view.shownPos = null; live.view.touch(); } }
   const retry = live.path && live.failedAt && Date.now() - live.failedAt > 60000 && active;
   if (want !== live.path || retry) { live.failedAt = 0; startLive(want); }
-  if (!want) $("#job").classList.remove("has-3d");
-  if (live.view && live.view.model) {
-    feedView(live.view, state === "complete");
-    const l = live.view.liveLayer, m = live.view.model;
-    app.liveLayers = l == null ? null : `${l + 1}/${m.layers}`;
-    if (l != null) $("#live-tag").textContent = `Laag ${l + 1} van ${m.layers}, ${nl(m.layerZ[l])} mm`;
+  if (state !== live.state) { if (live.state === "printing") setTimeout(loadLastJob, 3000); live.state = state; }
+  if (live.view && live.view.model && live.path === want) {
+    const m = live.view.model;
+    if (following) feedView(live.view, state === "complete");
+    const l = following ? live.view.liveLayer : null;
+    $("#live-tag").textContent = l != null ? `Laag ${l + 1} van ${m.layers}, ${nl(m.layerZ[l])} mm` : `${m.layers} lagen, ${nl(m.layerZ[m.layers - 1], 1)} mm hoog`;
   }
+  renderTiles(state);
   if (full.path && full.isLive) feedView(full.view, state === "complete");
   if (!$('[data-tab="tune"]').hidden) renderTune(active);
   $("#btn-load").disabled = $("#btn-unload").disabled = state === "printing";
+  $("#btn-swap").hidden = state !== "printing";
 }
 
 function bindExtras() {
   buildSteps();
-  $("#live-full").onclick = () => live.path && openFullView(live.path, app.jobMeta && app.jobMeta.modified, true);
+  $("#swatches").append(...Theme.SWATCHES.map(([hex, name]) => {
+    const b = el("button", { ariaLabel: name, title: name, onclick: () => setColour(hex) });
+    b.dataset.hex = hex;
+    b.style.background = hex;
+    b.setAttribute("aria-pressed", String(hex === Theme.hex));
+    return b;
+  }));
+  $("#own-colour").value = Theme.hex;
+  $("#own-colour").onchange = (e) => setColour(e.target.value);
+  $("#open-console").onclick = () => showTab("console");
+  if (window.bindPush) bindPush();
+  bindTiles();
+  $("#live-full").onclick = () => live.path && openFullView(live.path, app.jobMeta && app.jobMeta.modified, !!live.following);
   $("#full-close").onclick = closeFullView;
   $("#full-reset").onclick = () => full.view && full.view.reset();
   $("#full-inside").onclick = (e) => {
@@ -452,15 +615,7 @@ function bindExtras() {
   $("#full-range").oninput = (e) => { if (full.view && full.view.model) { full.view.layer = Number(e.target.value) - 1; full.view.touch(); } };
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && full.path) closeFullView(); });
 
-  for (const b of $$("[data-z]")) {
-    b.onclick = () => {
-      const d = Number(b.dataset.z), now = held("z", ((app.status.gcode_move || {}).homing_origin || [])[2] || 0, 0.004);
-      if (Math.abs(now + d) > 1) return toast("Verder dan 1 mm is niet veilig", true);
-      hold("z", now + d);
-      renderTune(printing());
-      gcode(`SET_GCODE_OFFSET Z_ADJUST=${d} MOVE=1`, b).then((ok) => { if (!ok) delete holds.z; });
-    };
-  }
+  for (const b of $$("[data-z]")) b.onclick = () => nudgeZ(Number(b.dataset.z), b);
   const flow = $("#flow-range");
   flow.oninput = () => { sliderTouched = Date.now(); $("#flow-val").textContent = flow.value + "%"; };
   flow.onchange = () => { sliderTouched = Date.now(); hold("flow", Number(flow.value)); gcode(`M221 S${flow.value}`); };

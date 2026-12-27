@@ -47,6 +47,9 @@ if (DIR) for (const n of readdirSync(DIR)) {
   const s = statSync(join(DIR, n));
   files.push({ path: n, modified: s.mtimeMs / 1000, size: s.size });
 }
+const db = {};
+const finish = (status) => notify("notify_history_changed", [{ action: "finished", job: { job_id: String(Date.now()), filename: st.print_stats.filename, status,
+  print_duration: st.print_stats.print_duration, total_duration: st.print_stats.total_duration, filament_used: 4200, start_time: Date.now() / 1000 - 60, end_time: Date.now() / 1000 } }]);
 let job = null;
 function openJob(p) {
   job = null;
@@ -103,6 +106,11 @@ wss.on("connection", (ws) => {
         { job_id: "3", filename: "V3-A-onder_PLA_1h37m.gcode", status: "completed", start_time: now - 7200, print_duration: 5858, exists: true, metadata: {} },
         { job_id: "2", filename: "CE3V3KE_Benchy.gcode", status: "cancelled", start_time: now - 90000, print_duration: 610, exists: true, metadata: {} },
         { job_id: "1", filename: "weg.gcode", status: "error", start_time: now - 400000, print_duration: 4, exists: false, metadata: {} }] });
+      case "server.database.get_item": {
+        const v = (db[p.namespace] || {})[p.key];
+        return v === undefined ? send(ws, { jsonrpc: "2.0", id: m.id, error: { code: 404, message: `Key '${p.key}' in namespace '${p.namespace}' not found` } }) : ok({ ...p, value: v });
+      }
+      case "server.database.post_item": (db[p.namespace] ||= {})[p.key] = p.value; return ok(p);
       case "machine.proc_stats": return ok({ system_cpu_usage: { cpu: 21 }, system_memory: { total: 201744, available: 104812 }, system_uptime: 11413 });
       case "server.files.get_directory": return ok({ disk_usage: { free: 2.7e9, total: 6.3e9 } });
       case "printer.objects.list": return ok({ objects: [...Object.keys(st), "gcode_macro G29", "gcode_macro PRINT_END", "gcode_macro _HOME_X", "gcode_macro M106", "gcode_macro PAUSE"] });
@@ -123,8 +131,8 @@ wss.on("connection", (ws) => {
         return ok("ok");
       case "printer.print.pause": st.print_stats.state = "paused"; return ok("ok");
       case "printer.print.resume": st.print_stats.state = "printing"; return ok("ok");
-      case "printer.print.cancel": st.print_stats.state = "cancelled"; st.extruder.target = 0; st.heater_bed.target = 0; return ok("ok");
-      case "printer.emergency_stop": st.webhooks.state = "shutdown"; notify("notify_klippy_shutdown", []); return ok("ok");
+      case "printer.print.cancel": st.print_stats.state = "cancelled"; finish("cancelled"); st.extruder.target = 0; st.heater_bed.target = 0; return ok("ok");
+      case "printer.emergency_stop": if (st.print_stats.state === "printing") finish("klippy_shutdown"); st.webhooks.state = "shutdown"; notify("notify_klippy_shutdown", []); return ok("ok");
       case "printer.gcode.script": {
         setTimeout(() => {
           for (const line of String(p.script).split("\n")) {
@@ -169,13 +177,15 @@ setInterval(() => {
     st.virtual_sdcard.progress = Math.min(1, st.virtual_sdcard.progress + 0.25 / SECS);
     follow();
     st.print_stats.info.current_layer = Math.ceil(st.virtual_sdcard.progress * 120) || 1;
-    if (st.virtual_sdcard.progress >= 1) st.print_stats.state = "complete";
+    if (st.virtual_sdcard.progress >= 1) { st.print_stats.state = "complete"; finish("completed"); }
   }
   notify("notify_status_update", [{ extruder: st.extruder, heater_bed: st.heater_bed, print_stats: st.print_stats, virtual_sdcard: st.virtual_sdcard, toolhead: st.toolhead, "output_pin fan0": st["output_pin fan0"], gcode_move: st.gcode_move, motion_report: st.motion_report,
     exclude_object: st.exclude_object, configfile: st.configfile, "filament_switch_sensor filament_sensor": st["filament_switch_sensor filament_sensor"] }, Date.now() / 1000]);
   notify("notify_proc_stat_update", [{ cpu: 1 }]);
 }, 250);
 
-server.listen(7125, () => console.log("nep-Moonraker op :7125 (http + /websocket)"));
-http.createServer((req, res) => { res.writeHead(200, { "Content-Type": "image/png" }); res.end(png); })
+const PORT = Number(process.env.PORT || 7125);
+server.listen(PORT, () => console.log(`nep-Moonraker op :${PORT} (http + /websocket)`));
+if (PORT === 7125) 
+  http.createServer((req, res) => { res.writeHead(200, { "Content-Type": "image/png" }); res.end(png); })
   .listen(8090, () => console.log("snapshot op :8090"));

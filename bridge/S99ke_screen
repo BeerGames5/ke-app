@@ -1,11 +1,12 @@
 #!/bin/sh
-# Init-script voor ke-screen: extra schermen op het display van de printer.
+# Init-script voor ke-screen: eigen startscherm op het display van de printer.
 # Stopt het programma onverwacht, dan komt Creality's scherm direct terug.
 
 NAME=ke-screen
 DIR=/usr/data/ke-bridge
 PY=/usr/bin/python3
 PIDFILE=/var/run/$NAME.pid
+export TZ="CET-1CEST,M3.5.0,M10.5.0/3"     # Nederlandse tijd, alleen voor dit programma
 
 loop() {
     trap 'kill $CHILD 2>/dev/null; wait $CHILD 2>/dev/null; "$PY" "$DIR/ke_screen.py" --herstel; exit 0' TERM INT

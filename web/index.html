@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>KE Printer</title>
   <meta name="description" content="Bediening van de Ender 3 V3 KE, overal vandaan">
-  <meta name="theme-color" content="#1c232b">
+  <meta name="theme-color" content="#000000">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -15,20 +15,21 @@
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600;700&family=Barlow:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;600;700&display=swap">
   <link rel="stylesheet" href="style.css">
+  <script src="theme.js"></script>
   <script src="config.js"></script>
   <script src="model.js" defer></script>
   <script src="app.js" defer></script>
   <script src="tune.js" defer></script>
+  <script src="push.js" defer></script>
 </head>
 <body>
   <!-- ============ INLOGGEN ============ -->
   <section id="login" class="screen" hidden>
     <div class="login-card">
-      <img src="icons/icon-192.png" alt="" class="login-logo" width="72" height="72">
-      <h1>KE Printer</h1>
-      <p class="dim">Log in om je Ender 3 V3 KE te bedienen.</p>
+      <h1>Ender 3<br>V3 KE</h1>
+      <p>Log in om je printer te bedienen.</p>
       <form id="login-form" autocomplete="on">
         <label class="field" id="relay-field">
           <span>Relay-adres</span>
@@ -47,13 +48,10 @@
   <!-- ============ APP ============ -->
   <section id="app" class="screen" hidden>
     <header class="top">
-      <div>
-        <h1 class="machine">Ender 3 V3 KE</h1>
-        <p class="link" id="conn"><i></i><span id="conn-text">Verbinden…</span></p>
-      </div>
-      <button class="icon-btn" id="settings-btn" aria-label="Instellingen">
-        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg>
-      </button>
+      <div class="t-home"><h1 id="job-file">Ender 3 V3 KE</h1><p id="live-tag"></p></div>
+      <h1 class="t-tab" id="title"></h1>
+      <p class="link" id="conn"><span id="conn-text">Verbinden…</span></p>
+      <button class="icon-btn" id="settings-btn" aria-label="Instellingen"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M10.300 3.500h3.400l.5 2.500 1.900 1.100 2.400-.8 1.700 2.900-1.900 1.700v2.200l1.900 1.700-1.700 2.900-2.400-.8-1.900 1.100-.5 2.500h-3.400l-.5-2.500-1.900-1.100-2.400.8-1.700-2.900 1.900-1.700v-2.200L3.800 9.200l1.700-2.900 2.400.8L9.800 6z"/></svg></button>
     </header>
 
     <div class="banner" id="banner" hidden></div>
@@ -62,72 +60,59 @@
       <!-- ---------- PRINTER ---------- -->
       <div class="tab" data-tab="home">
         <section class="job" id="job">
-          <div class="viewer" id="live-view" hidden>
-            <canvas id="live-canvas" aria-label="3D-model van de print"></canvas>
-            <p class="v-tag" id="live-tag">Laag –</p>
-            <button class="v-btn" id="live-full" aria-label="Groot bekijken"><svg viewBox="0 0 24 24"><path d="M9 3H3v6M15 3h6v6M9 21H3v-6M15 21h6v-6"/></svg></button>
-          </div>
-          <p class="v-load" id="live-load" hidden></p>
-          <div class="model" id="model" aria-hidden="true">
-            <div class="stack"></div>
-            <img class="ghost" id="model-ghost" alt="">
-            <div class="fill" id="model-fill">
-              <div class="stack"></div>
-              <img id="model-img" alt="">
+          <div class="stage">
+            <div class="viewer" id="live-view" hidden><canvas id="live-canvas" aria-label="3D-model van de print"></canvas></div>
+            <div class="model" id="model" aria-hidden="true">
+              <img class="ghost" id="model-ghost" alt="">
+              <div class="fill" id="model-fill"><img id="model-img" alt=""></div>
             </div>
-            <div class="nozzle" id="model-nozzle"></div>
+            <p class="v-load" id="live-load" hidden></p>
+            <button class="v-btn" id="live-full" aria-label="Groot bekijken" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5"/></svg></button>
           </div>
+          <div class="card">
           <div class="readout">
             <p class="pct"><b id="job-pct">–</b><span>%</span></p>
-            <p class="state" id="job-state"><i></i><span>Klaar</span></p>
+            <p class="when"><b id="job-left">–</b><span id="job-eta"></span></p>
           </div>
-          <h2 class="file" id="job-file">Klaar voor een print</h2>
-          <dl class="times" id="job-times">
-            <div><dt>Verstreken</dt><dd id="job-elapsed">–</dd></div>
-            <div><dt>Nog</dt><dd id="job-left">–</dd></div>
-            <div><dt>Klaar om</dt><dd id="job-eta">–</dd></div>
-            <div><dt>Laag</dt><dd id="job-layer">–</dd></div>
-          </dl>
-          <div class="job-actions" id="job-actions">
-            <button class="btn" id="btn-pause">Pauzeren</button>
-            <button class="btn" id="btn-resume">Hervatten</button>
-            <button class="btn danger" id="btn-cancel">Print stoppen</button>
+          <div class="progress"><i id="job-bar"></i></div>
+          <div class="idle"><p id="job-state">Klaar om te printen</p></div>
+          <div class="job-actions">
+            <button class="btn primary only-active" id="btn-pause">Pauzeren</button>
+            <button class="btn primary only-active" id="btn-resume">Hervatten</button>
+            <button class="btn only-active" id="btn-cancel">Stoppen</button>
+            <button class="btn primary only-idle" id="btn-choose">Kies een bestand</button>
+            <button class="btn only-idle" id="btn-again" hidden>Opnieuw</button>
           </div>
-          <button class="btn primary wide" id="btn-choose">Kies een bestand</button>
+          </div>
         </section>
 
-        <section class="heat">
-          <button class="heater" id="h-extruder" data-heater="extruder">
-            <span class="h-name">Nozzle</span>
-            <span class="h-now"><b>–</b><small>°C</small></span>
-            <span class="h-target">uit</span>
-            <span class="h-bar"><i></i></span>
-          </button>
-          <button class="heater" id="h-bed" data-heater="heater_bed">
-            <span class="h-name">Bed</span>
-            <span class="h-now"><b>–</b><small>°C</small></span>
-            <span class="h-target">uit</span>
-            <span class="h-bar"><i></i></span>
-          </button>
+        <section class="tiles">
+          <button class="tile hot" id="h-extruder" data-heater="extruder"><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h10v7l-3.500 5h-3L7 10zM12 18v3"/></svg><b class="h-now"><b>–</b>°</b></span><em class="h-target">uit</em><strong>Nozzle</strong></button>
+          <button class="tile warm" id="h-bed" data-heater="heater_bed"><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 19h18M7 15c-2-3 2-5 0-10M12 15c-2-3 2-5 0-10M17 15c-2-3 2-5 0-10"/></svg><b class="h-now"><b>–</b>°</b></span><em class="h-target">uit</em><strong>Bed</strong></button>
+          <button class="tile cool" id="t-fan"><span><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="2"/><path d="M12 10c-1-7 6-8 6-4s-4 4-6 4M14 12c7-1 8 6 4 6s-4-4-4-6M12 14c1 7-6 8-6 4s4-4 6-4M10 12c-7 1-8-6-4-6s4 4 4 6"/></svg><b></b></span><em></em><strong>Ventilator</strong></button>
+          <button class="tile" id="t-mode"><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18a9 9 0 1 1 16 0M12 14l4-5"/></svg><b></b></span><em></em><strong>Printstand</strong></button>
+          <button class="tile" id="t-z"><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11M8 10l4 4 4-4M4 20h16"/></svg><b></b></span><em>mm</em><strong>Hoogte</strong></button>
+          <button class="tile" id="t-fil"><span><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.500"/><circle cx="12" cy="12" r="2.600"/><path d="M20.500 12v8.500"/></svg><b></b></span><em></em><strong>Filament</strong></button>
         </section>
 
-        <section class="graph">
-          <canvas id="temp-graph" role="img" aria-label="Temperatuur van de laatste 10 minuten"></canvas>
-          <p class="graph-key"><span class="k-hot">Nozzle</span><span class="k-bed">Bed</span><em>laatste 10 min</em></p>
-        </section>
-
-        <section class="preheat">
+        <section class="panel preheat-panel">
           <h3>Voorverwarmen</h3>
-          <div class="chips">
-            <button class="chip" data-preheat="200,60">PLA <small>200 / 60</small></button>
-            <button class="chip" data-preheat="240,80">PETG <small>240 / 80</small></button>
-            <button class="chip" data-preheat="230,60">TPU <small>230 / 60</small></button>
-            <button class="chip quiet" data-preheat="0,0">Alles uit</button>
+          <div class="preheat">
+            <button data-preheat="200,60">PLA <small>200 / 60</small></button>
+            <button data-preheat="240,80">PETG <small>240 / 80</small></button>
+            <button data-preheat="230,60">TPU <small>230 / 60</small></button>
+            <button data-preheat="0,0">Uit <small>koelt af</small></button>
           </div>
         </section>
 
-        <section class="cam" id="cam-card">
-          <div class="cam-head">
+        <section class="panel graph">
+          <h3>Temperatuur</h3>
+          <canvas id="temp-graph" role="img" aria-label="Temperatuur van de laatste 10 minuten"></canvas>
+          <p class="graph-key"><span class="k-hot">Nozzle</span><span class="k-bed">Bed</span><em>laatste 10 minuten</em></p>
+        </section>
+
+        <section class="panel" id="cam-card">
+          <div class="row">
             <h3>Camera</h3>
             <button class="toggle" id="cam-toggle" role="switch" aria-checked="false" aria-label="Camera aan of uit"><i></i></button>
           </div>
@@ -153,7 +138,7 @@
               <button class="jog-btn" data-jog="Y+" aria-label="Y plus">Y+</button>
               <button class="jog-btn" data-jog="X-" aria-label="X min">X−</button>
               <button class="jog-btn home" data-gcode="G28 X Y" aria-label="X en Y homen">
-                <svg viewBox="0 0 24 24"><path d="M3 11 12 3l9 8"/><path d="M5 10v10h14V10"/></svg><span>XY</span>
+                Home XY
               </button>
               <button class="jog-btn" data-jog="X+" aria-label="X plus">X+</button>
               <button class="jog-btn" data-jog="Y-" aria-label="Y min">Y−</button>
@@ -161,7 +146,7 @@
             <div class="zcol">
               <button class="jog-btn" data-jog="Z+" aria-label="Z omhoog">Z+</button>
               <button class="jog-btn home" data-gcode="G28 Z" aria-label="Z homen">
-                <svg viewBox="0 0 24 24"><path d="M3 11 12 3l9 8"/><path d="M5 10v10h14V10"/></svg><span>Z</span>
+                Home Z
               </button>
               <button class="jog-btn" data-jog="Z-" aria-label="Z omlaag">Z−</button>
             </div>
@@ -185,6 +170,7 @@
 
         <section class="panel">
           <h3>Filament</h3>
+          <button class="btn primary wide" id="btn-swap" hidden>Filament wisselen</button>
           <p class="dim small" id="extrude-hint">De nozzle moet minstens 170 °C zijn.</p>
           <div class="btn-row">
             <button class="btn" data-extrude="-10">10 mm terug</button>
@@ -196,7 +182,7 @@
           </div>
         </section>
 
-        <button class="btn danger wide estop" id="btn-estop">Noodstop</button>
+        <section class="panel"><button class="btn danger wide estop" id="btn-estop">Noodstop</button></section>
       </div>
 
       <!-- ---------- AFSTELLEN ---------- -->
@@ -260,6 +246,12 @@
         </section>
 
         <section class="panel">
+          <div class="row"><h3>Verbruik en kosten</h3><button class="link-btn" id="cost-edit">Prijzen</button></div>
+          <dl class="fs-meta" id="costs"></dl>
+          <p class="dim small">Stroom is een schatting: 110 watt gemiddeld tijdens het printen.</p>
+        </section>
+
+        <section class="panel">
           <h3>Printgeschiedenis</h3>
           <dl class="fs-meta" id="totals"></dl>
           <ul class="history" id="history"></ul>
@@ -271,7 +263,7 @@
         </section>
 
         <section class="panel">
-          <h3>Systeem</h3>
+          <div class="row"><h3>Systeem</h3><button class="link-btn" id="open-console">G-code console</button></div>
           <dl class="fs-meta" id="sysinfo"></dl>
           <div class="btn-row">
             <button class="btn" data-restart="printer.restart">Klipper herstarten</button>
@@ -306,11 +298,10 @@
     </main>
 
     <nav class="tabbar">
-      <button data-go="home" class="on"><svg viewBox="0 0 24 24"><path d="M4 20h16"/><path d="M7 20V9h10v11"/><path d="M10 9V4h4v5"/></svg><span>Printer</span></button>
-      <button data-go="control"><svg viewBox="0 0 24 24"><path d="M12 3v18M3 12h18"/><path d="m9 6 3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/></svg><span>Bedienen</span></button>
-      <button data-go="tune"><svg viewBox="0 0 24 24"><path d="M5 4v6M5 14v6M12 4v3M12 11v9M19 4v9M19 17v3M3 12h4M10 9h4M17 15h4"/></svg><span>Afstellen</span></button>
-      <button data-go="files"><svg viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5"/></svg><span>Bestanden</span></button>
-      <button data-go="console"><svg viewBox="0 0 24 24"><path d="m5 16 5-4-5-4M13 18h6"/></svg><span>Console</span></button>
+      <button data-go="home" class="on"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l8-7 8 7v9H4z"/></svg><span>Printer</span></button>
+      <button data-go="control"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/></svg><span>Bedienen</span></button>
+      <button data-go="tune"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4v5M5 15v5M12 4v9M12 19v1M19 4v1M19 11v9"/><circle cx="5" cy="12" r="2.600"/><circle cx="12" cy="16" r="2.600"/><circle cx="19" cy="8" r="2.600"/></svg><span>Afstellen</span></button>
+      <button data-go="files"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h6l2 3h10v10H3z"/></svg><span>Bestanden</span></button>
     </nav>
   </section>
 
@@ -368,13 +359,39 @@
     </div>
   </div>
 
+  <div class="sheet" id="quick-sheet" hidden role="dialog" aria-modal="true" aria-labelledby="quick-title">
+    <h3 id="quick-title"></h3>
+    <p class="dim" id="quick-text"></p>
+    <div id="quick-body"></div>
+    <button class="btn wide" data-close>Sluiten</button>
+  </div>
+
+  <div class="sheet" id="cost-sheet" hidden role="dialog" aria-modal="true" aria-labelledby="cost-title">
+    <h3 id="cost-title">Prijzen</h3>
+    <label class="field"><span>Filament, euro per kilo</span><input id="cost-kg" type="number" inputmode="decimal" min="0" step="0.5"></label>
+    <label class="field"><span>Stroom, euro per kWh</span><input id="cost-kwh" type="number" inputmode="decimal" min="0" step="0.01"></label>
+    <div class="btn-row"><button class="btn" data-close>Annuleren</button><button class="btn primary" id="cost-save">Opslaan</button></div>
+  </div>
+
   <div class="sheet" id="settings-sheet" hidden role="dialog" aria-modal="true" aria-labelledby="settings-title">
     <h3 id="settings-title">Instellingen</h3>
-    <label class="field">
-      <span>Relay-adres</span>
-      <input id="settings-relay" type="url" autocapitalize="off" autocorrect="off" spellcheck="false">
-    </label>
-    <p class="dim small" id="settings-info"></p>
+    <section>
+      <b>Kleur van je filament</b>
+      <p class="dim small">Kleurt de app en het scherm van de printer.</p>
+      <div class="swatches" id="swatches"></div>
+      <label class="own-colour"><span>Andere kleur</span><input type="color" id="own-colour"></label>
+    </section>
+    <section>
+      <div class="row"><b>Melding als een print klaar is</b>
+        <button class="toggle" id="push-toggle" role="switch" aria-checked="false" aria-label="Melding als een print klaar is"><i></i></button></div>
+      <p class="dim small" id="push-info"></p>
+      <button class="btn wide" id="push-test" hidden>Stuur een testmelding</button>
+    </section>
+    <section>
+      <label class="field"><span>Relay-adres</span>
+        <input id="settings-relay" type="url" autocapitalize="off" autocorrect="off" spellcheck="false"></label>
+      <p class="dim small" id="settings-info"></p>
+    </section>
     <div class="btn-row">
       <button class="btn" data-close>Sluiten</button>
       <button class="btn primary" id="settings-save">Opslaan</button>

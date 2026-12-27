@@ -1,8 +1,8 @@
 // Service worker: houdt de app-schil offline beschikbaar.
 // Verhoog VERSION bij elke release zodat iPhones de nieuwe versie ophalen.
-const VERSION = "ke-v3";
+const VERSION = "ke-v4";
 const SHELL = [
-  "./", "index.html", "style.css", "model.js", "app.js", "tune.js", "config.js", "manifest.webmanifest",
+  "./", "index.html", "style.css", "theme.js", "model.js", "app.js", "tune.js", "push.js", "config.js", "manifest.webmanifest",
   "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png",
 ];
 
@@ -31,4 +31,21 @@ self.addEventListener("fetch", (e) => {
       })
       .catch(() => caches.match(e.request).then((r) => r || caches.match("index.html")))
   );
+});
+
+// Melding van de relay. iOS eist dat elke push ook echt een melding toont.
+self.addEventListener("push", (e) => {
+  let m = {};
+  try { m = e.data.json(); } catch {}
+  e.waitUntil(self.registration.showNotification(m.title || "KE Printer", {
+    body: m.body || "", tag: m.id || "ke", icon: "icons/icon-192.png", badge: "icons/icon-192.png", lang: "nl",
+  }));
+});
+
+self.addEventListener("notificationclick", (e) => {
+  e.notification.close();
+  e.waitUntil(self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((list) => {
+    const open = list.find((c) => c.url.startsWith(self.registration.scope));
+    return open ? open.focus() : self.clients.openWindow("./");
+  }));
 });

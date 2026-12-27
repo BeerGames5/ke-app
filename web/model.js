@@ -110,7 +110,7 @@ layout(location=0) in vec4 aSeg;   // x0 y0 x1 y1 (1/100 mm)
 layout(location=1) in vec3 aZ;     // z, laaghoogte, soort
 uniform mat4 uMvp; uniform float uHead; uniform float uBase; uniform float uGlow;
 out vec3 vPos; out vec3 vCol; out float vHot;
-const vec3 PAL[7] = vec3[7](vec3(.96,.74,.22), vec3(.80,.55,.16), vec3(.99,.83,.42), vec3(.62,.43,.15), vec3(.42,.52,.62), vec3(.36,.44,.52), vec3(.5));
+uniform vec3 uPal[7];
 void main() {
   float id = float(gl_InstanceID) + uBase;
   vec2 a = aSeg.xy * .01, b = aSeg.zw * .01;
@@ -124,22 +124,21 @@ void main() {
   float w = up > .5 ? .13 : .235;
   vec2 xy = (end ? b + d * .16 : a - d * .16) + n * side * w;
   vec3 p = vec3(xy, aZ.x * .01 - (1. - up) * aZ.y * .01);
-  vPos = p; vCol = PAL[int(aZ.z)];
+  vPos = p; vCol = uPal[int(aZ.z)];
   vHot = uGlow * exp(-(uHead - id) / 90.);
   gl_Position = uMvp * vec4(p, 1.);
 }`;
 const FS_BEAD = `#version 300 es
 precision highp float;
 in vec3 vPos; in vec3 vCol; in float vHot; out vec4 o;
-uniform vec3 uEye;
+uniform vec3 uEye; uniform vec3 uShade;
 void main() {
   vec3 n = normalize(cross(dFdx(vPos), dFdy(vPos)));
   vec3 v = normalize(uEye - vPos);
   if (dot(n, v) < 0.) n = -n;
   float key = max(dot(n, normalize(vec3(-.45, -.65, .9))), 0.);
-  float rim = max(dot(n, normalize(vec3(.8, .5, .25))), 0.);
-  vec3 c = vCol * (.30 + .72 * key) + vec3(.32, .55, .75) * rim * .12;
-  c = mix(c, vec3(1., .45, .20) * 1.15, clamp(vHot, 0., 1.) * .85);
+  vec3 c = mix(uShade, vCol, clamp(.16 + .95 * key, 0., 1.));
+  c = mix(c, vec3(.09, .1, .13), clamp(vHot * 1.4, 0., 1.));
   o = vec4(c, 1.);
 }`;
 const VS_LINE = `#version 300 es
@@ -408,7 +407,8 @@ class ModelView {
   }
 
   draw() {
-    const gl = this.gl, c = this.canvas, m = this.model;
+    const gl = this.gl, c = this.canvas, m = this.model, T = Theme.now;
+    const col = (k, a = 1) => [...T[k].map((x) => x / 255 * a), a];
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     const w = Math.max(1, Math.round(c.clientWidth * dpr)), h = Math.max(1, Math.round(c.clientHeight * dpr));
     if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
@@ -420,14 +420,16 @@ class ModelView {
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     const { mvp, eye } = this.camera(w, h);
 
-    this.drawFlat(this.plateBuf, 4, gl.TRIANGLE_STRIP, [0.10, 0.13, 0.16, 0.75], mvp);
-    this.drawFlat(this.gridBuf, this.gridN, gl.LINES, [0.12, 0.15, 0.18, 0.5], mvp);
+    this.drawFlat(this.plateBuf, 4, gl.TRIANGLE_STRIP, col("plate", 0.75), mvp);
+    this.drawFlat(this.gridBuf, this.gridN, gl.LINES, col("grid"), mvp);
 
     const hd = this.head(), cnt = m.counts(hd);
     const layer = m.layerOf(Math.max(0, hd.frac > 0 ? hd.poly : hd.poly - 1));
     gl.useProgram(this.bead.p);
     gl.uniformMatrix4fv(this.bead.u.uMvp, false, mvp);
     gl.uniform3fv(this.bead.u.uEye, eye);
+    gl.uniform3fv(this.bead.u.uShade, col("shade").slice(0, 3));
+    gl.uniform3fv(this.bead.u["uPal[0]"], ["outer", "inner", "skin", "fill", "aid", "aid", "aid"].flatMap((k) => col(k).slice(0, 3)));
     gl.uniform1f(this.bead.u.uGlow, this.live && this.layer == null && hd.poly < m.polyOff.length ? 1 : 0);
     this.drawBeads(0, 0, cnt[0]);
     this.drawBeads(1, this.showInside ? 0 : m.pre[1][m.layerPoly[Math.max(0, layer - 1)]], cnt[1]);
@@ -437,15 +439,15 @@ class ModelView {
     if (this.ghost && this.live && this.layer == null && left > 0) {
       gl.useProgram(this.line.p);
       gl.uniformMatrix4fv(this.line.u.uMvp, false, mvp);
-      const a = Math.max(0.035, Math.min(0.16, 9 / m.layers));
-      gl.uniform4f(this.line.u.uCol, 0.58 * a, 0.68 * a, 0.78 * a, a);
+      const a = Math.max(0.05, Math.min(0.22, 12 / m.layers));
+      gl.uniform4fv(this.line.u.uCol, col("shade", a));
       gl.depthMask(false);
       this.segAttribs(this.bufs[0], Math.ceil(cnt[0]));
       gl.drawArraysInstanced(gl.LINES, 0, 2, left);
       gl.depthMask(true);
     }
     if (this.live && this.layer == null && this.nozzle && hd.poly < m.polyOff.length) {
-      this.drawFlat(this.coneBuf, this.coneN, gl.TRIANGLES, [0.93, 0.95, 0.96, 1], mvp, this.nozzle);
+      this.drawFlat(this.coneBuf, this.coneN, gl.TRIANGLES, [0, 0, 0, 1], mvp, this.nozzle);
     }
     this.shownLayer = layer;
   }

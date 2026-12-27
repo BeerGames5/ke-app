@@ -29,7 +29,7 @@ try:
 except ImportError:
     ke_model = None
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 MAX_FRAME = 8 * 1024 * 1024
 
@@ -57,6 +57,22 @@ DEFAULTS = {
 }
 
 log = logging.getLogger("ke-bridge")
+
+
+def job_message(job):
+    """Melding voor een afgelopen print, of None als er niets te melden valt
+    (zelf gestopt, of alleen Moonraker die herstart)."""
+    status = job.get("status")
+    name = os.path.basename(str(job.get("filename") or "Print"))
+    name = name[:-6] if name.lower().endswith(".gcode") else name
+    name = name[8:].strip(" -") if name.upper().startswith("CE3V3KE_") else name.strip()
+    m = int((job.get("print_duration") or 0) // 60)
+    took = "%du %02dm" % (m // 60, m % 60) if m >= 60 else "%d min" % max(1, m)
+    if status == "completed":
+        return "Print is klaar", "%s, in %s." % (name, took)
+    if status in ("error", "klippy_shutdown", "klippy_disconnect"):
+        return "Print mislukt", "%s stopte na %s. Kijk even bij de printer." % (name, took)
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -236,6 +252,7 @@ class Bridge:
         self.pending_lock = threading.Lock()
         self.next_id = 1
         self.last_relay_rx = 0.0
+        self.pushes = {}               # id -> [bericht, tijd, pogingen], tot de relay bevestigt
         self.file_slots = threading.Semaphore(3)
         self.models = ke_model.Store(cfg["gcodes_dir"], cfg["model_dir"]) if ke_model else None
         self.model_lock = threading.Lock()
@@ -251,6 +268,28 @@ class Bridge:
             ws.send_text(json.dumps(obj, separators=(",", ":")))
         except Exception as e:
             log.debug("Sturen naar relay mislukt: %s", e)
+
+    # -- meldingen -------------------------------------------------------------
+    def on_history(self, m):
+        p = (m.get("params") or [{}])[0]
+        if p.get("action") != "finished":
+            return
+        job = p.get("job") or {}
+        msg = job_message(job)
+        if msg:
+            pid = "%s-%s" % (job.get("job_id"), int(job.get("start_time") or 0))
+            log.info("Melding: %s (%s)", msg[0], pid)
+            self.pushes[pid] = [{"t": "push", "id": pid, "title": msg[0], "body": msg[1]}, time.monotonic(), 0]
+            self.flush_pushes()
+
+    def flush_pushes(self):
+        """Ook na een wegvallende verbinding komt de melding zo nog aan."""
+        for pid, entry in list(self.pushes.items()):
+            if time.monotonic() - entry[1] > 6 * 3600 or entry[2] >= 20:
+                self.pushes.pop(pid, None)
+            elif self.relay is not None:
+                entry[2] += 1
+                self.send_relay(entry[0])
 
     def relay_loop(self):
         url = self.cfg["relay_url"].rstrip("/")
@@ -268,6 +307,7 @@ class Bridge:
                 backoff = 2
                 log.info("Verbonden met relay")
                 self.send_relay({"t": "moonraker", "up": self.moon is not None})
+                self.flush_pushes()
                 while True:
                     op, data = ws.recv()
                     self.last_relay_rx = time.time()
@@ -282,6 +322,8 @@ class Bridge:
                         self.handle_request(m)
                     elif t == "file":
                         self.handle_file(m)
+                    elif t == "pushed":
+                        self.pushes.pop(m.get("id"), None)
                     elif t == "clients":
                         self.clients = int(m.get("n") or 0)
                         self.cam = bool(m.get("cam"))
@@ -343,6 +385,8 @@ class Bridge:
                         m = json.loads(data.decode("utf-8"))
                     except ValueError:
                         continue
+                    if m.get("method") == "notify_history_changed":
+                        self.on_history(m)
                     mid = m.get("id")
                     if mid is not None:
                         with self.pending_lock:
@@ -476,6 +520,7 @@ class Bridge:
                     ws.close()
                 else:
                     self.send_relay({"t": "ping"})
+                    self.flush_pushes()
             self.fail_pending("Geen antwoord van Moonraker", older_than=900)   # bed meten of PID duurt minuten
 
     def run(self):
