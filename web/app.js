@@ -18,14 +18,20 @@ const PARAMS = "gcode_macro PRINTER_PARAM"; // bevat fan0_min
 const SUBSCRIBE = {
   webhooks: ["state", "state_message"],
   print_stats: ["state", "filename", "print_duration", "total_duration", "message", "info"],
-  virtual_sdcard: ["progress", "is_active"],
+  virtual_sdcard: ["progress", "is_active", "file_position", "layer", "layer_count"],
   display_status: ["progress"],
-  extruder: ["temperature", "target", "power"],
+  extruder: ["temperature", "target", "power", "pressure_advance"],
   heater_bed: ["temperature", "target", "power"],
   [FAN]: ["value"],
   [PARAMS]: ["fan0_min"],
-  toolhead: ["position", "homed_axes"],
-  gcode_move: ["speed_factor"],
+  toolhead: ["position", "homed_axes", "max_velocity", "max_accel", "max_accel_to_decel", "square_corner_velocity"],
+  gcode_move: ["speed_factor", "extrude_factor", "homing_origin"],
+  motion_report: ["live_position"],
+  bed_mesh: ["probed_matrix", "profile_name"],
+  exclude_object: null,
+  "filament_switch_sensor filament_sensor": null,
+  "temperature_sensor mcu_temp": ["temperature"],
+  configfile: ["save_config_pending"],
 };
 
 const STATE_LABEL = {
@@ -280,7 +286,11 @@ function onBinary(buf) {
     app.fileReqs.delete(head.id);
     clearTimeout(req.timer);
     if (head.error) req.reject(new Error(head.error));
-    else req.resolve(new Blob([buf.subarray(3 + hlen)], { type: /\.png$/i.test(req.path) ? "image/png" : "image/jpeg" }));
+    else {
+      const blob = new Blob([buf.subarray(3 + hlen)], { type: /\.png$/i.test(req.path) ? "image/png" : "image/jpeg" });
+      blob.head = head;
+      req.resolve(blob);
+    }
   }
 }
 
@@ -359,6 +369,7 @@ async function subscribe() {
     app.status = {};
     deepMerge(app.status, res.status);
     render();
+    if (window.onSubscribed) onSubscribed();
   } catch (e) {
     console.warn("subscribe", e);
   }
@@ -426,22 +437,28 @@ function render() {
   const dur = ps.print_duration;
   $("#job-elapsed").textContent = active ? fmtDuration(dur) : "–";
   if (active && progress > 0.01 && dur > 0) {
-    const left = dur / progress - dur;
+    // Begin vooral op de schatting van de slicer, later op het echte tempo.
+    const est = app.jobMeta && app.jobMeta.estimated_time;
+    const own = dur / progress - dur;
+    const left = est ? own * progress + Math.max(0, est - dur) * (1 - progress) : own;
     $("#job-left").textContent = fmtDuration(left);
     $("#job-eta").textContent = fmtClock(new Date(Date.now() + left * 1000));
   } else {
     $("#job-left").textContent = "–";
     $("#job-eta").textContent = "–";
   }
-  const info = ps.info || {};
-  $("#job-layer").textContent = info.total_layer ? `${info.current_layer || 0}/${info.total_layer}` : "–";
+  const info = ps.info || {}, sd = s.virtual_sdcard || {};
+  $("#job-layer").textContent = app.liveLayers || (info.total_layer ? `${info.current_layer || 0}/${info.total_layer}` : sd.layer_count ? `${sd.layer || 0}/${sd.layer_count}` : "–");
   $("#btn-pause").hidden = state !== "printing";
   $("#btn-resume").hidden = state !== "paused";
 
   if (ps.filename !== app.jobFile) {
     app.jobFile = ps.filename || null;
     setModelImage(app.jobFile);
+    app.jobMeta = null;
+    if (app.jobFile) { const f = app.jobFile; getMeta(f).then((m) => { if (app.jobFile === f) app.jobMeta = m; }); }
   }
+  if (window.renderExtras) renderExtras(state, active, shown);
 
   // --- temperaturen
   renderHeater("#h-extruder", "extruder", 300);
@@ -613,10 +630,10 @@ function showFrame(blob) {
 // ---------------------------------------------------------------------
 //  Acties
 // ---------------------------------------------------------------------
-async function gcode(script, btn) {
+async function gcode(script, btn, timeoutMs = 120000) {
   logConsole(script, "cmd");
   try {
-    await busy(btn, rpc("printer.gcode.script", { script }, 120000));
+    await busy(btn, rpc("printer.gcode.script", { script }, timeoutMs));
     return true;
   } catch (e) {
     logConsole("!! " + e.message, "err");
@@ -764,6 +781,7 @@ async function openFileSheet(f) {
   dl.textContent = "";
   openSheet($("#file-sheet"));
 
+  $("#fs-view").onclick = () => { closeSheet(); openFullView(f.path, f.modified, false); };
   $("#fs-print").onclick = async () => {
     const st = (app.status.print_stats || {}).state;
     if (st === "printing" || st === "paused") return toast("Er loopt al een print", true);
@@ -823,6 +841,7 @@ function showTab(name) {
   for (const t of $$(".tab")) t.hidden = t.dataset.tab !== name;
   for (const b of $$(".tabbar button")) b.classList.toggle("on", b.dataset.go === name);
   if (name === "files") loadFiles();
+  if (window.onTab) onTab(name);
   window.scrollTo(0, 0);
 }
 
@@ -1024,8 +1043,12 @@ function bind() {
 // ---------------------------------------------------------------------
 //  Start
 // ---------------------------------------------------------------------
-bind();
-if (app.token && app.relayUrl) showApp();
-else showLogin();
+function start() {
+  bind();
+  bindExtras();
+  if (app.token && app.relayUrl) showApp();
+  else showLogin();
+}
+document.addEventListener("DOMContentLoaded", start);
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});

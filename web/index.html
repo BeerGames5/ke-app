@@ -18,7 +18,9 @@
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600;700&family=Barlow:wght@400;500;600&display=swap">
   <link rel="stylesheet" href="style.css">
   <script src="config.js"></script>
+  <script src="model.js" defer></script>
   <script src="app.js" defer></script>
+  <script src="tune.js" defer></script>
 </head>
 <body>
   <!-- ============ INLOGGEN ============ -->
@@ -60,6 +62,12 @@
       <!-- ---------- PRINTER ---------- -->
       <div class="tab" data-tab="home">
         <section class="job" id="job">
+          <div class="viewer" id="live-view" hidden>
+            <canvas id="live-canvas" aria-label="3D-model van de print"></canvas>
+            <p class="v-tag" id="live-tag">Laag –</p>
+            <button class="v-btn" id="live-full" aria-label="Groot bekijken"><svg viewBox="0 0 24 24"><path d="M9 3H3v6M15 3h6v6M9 21H3v-6M15 21h6v-6"/></svg></button>
+          </div>
+          <p class="v-load" id="live-load" hidden></p>
           <div class="model" id="model" aria-hidden="true">
             <div class="stack"></div>
             <img class="ghost" id="model-ghost" alt="">
@@ -101,6 +109,11 @@
             <span class="h-target">uit</span>
             <span class="h-bar"><i></i></span>
           </button>
+        </section>
+
+        <section class="graph">
+          <canvas id="temp-graph" role="img" aria-label="Temperatuur van de laatste 10 minuten"></canvas>
+          <p class="graph-key"><span class="k-hot">Nozzle</span><span class="k-bed">Bed</span><em>laatste 10 min</em></p>
         </section>
 
         <section class="preheat">
@@ -177,9 +190,94 @@
             <button class="btn" data-extrude="-10">10 mm terug</button>
             <button class="btn" data-extrude="10">10 mm door</button>
           </div>
+          <div class="btn-row">
+            <button class="btn" id="btn-unload">Lossen</button>
+            <button class="btn" id="btn-load">Laden</button>
+          </div>
         </section>
 
         <button class="btn danger wide estop" id="btn-estop">Noodstop</button>
+      </div>
+
+      <!-- ---------- AFSTELLEN ---------- -->
+      <div class="tab" data-tab="tune" hidden>
+        <div class="banner save" id="save-bar" hidden>
+          <span>Er zijn nieuwe kalibratiewaarden.</span>
+          <button class="btn primary" id="btn-save-config">Opslaan</button>
+        </div>
+
+        <section class="panel">
+          <h3>Tijdens het printen</h3>
+          <div class="z-adj">
+            <div class="row"><span>Nozzle-hoogte</span><b id="z-val">0,00 mm</b></div>
+            <div class="z-btns">
+              <button class="btn" data-z="-0.05">−0,05</button><button class="btn" data-z="-0.01">−0,01</button>
+              <button class="btn" data-z="0.01">+0,01</button><button class="btn" data-z="0.05">+0,05</button>
+            </div>
+            <p class="dim small" id="z-hint">Min is dichter op het bed. Geldt tot de printer opnieuw start.</p>
+          </div>
+          <label class="slider">
+            <span class="s-head"><span>Filamenttoevoer</span><b id="flow-val">–</b></span>
+            <input type="range" id="flow-range" min="75" max="125" step="1" value="100">
+          </label>
+          <div class="steps" id="live-steps"></div>
+        </section>
+
+        <section class="panel" id="obj-panel" hidden>
+          <h3>Onderdelen op het bed</h3>
+          <p class="dim small">Mislukt er één? Tik erop om alleen dat onderdeel over te slaan.</p>
+          <svg class="bedmap" id="obj-map" viewBox="0 0 220 220" role="group" aria-label="Onderdelen op het bed"></svg>
+        </section>
+
+        <section class="panel">
+          <div class="row"><h3>Snelheid en versnelling</h3><button class="link-btn" id="limits-reset">Standaard</button></div>
+          <div class="steps" id="limit-steps"></div>
+        </section>
+
+        <section class="panel">
+          <div class="row"><h3>Bedvlakheid</h3><b class="mesh-range" id="mesh-range">–</b></div>
+          <div class="mesh" id="mesh"></div>
+          <p class="dim small" id="mesh-hint"></p>
+          <button class="btn wide" data-cal="mesh">Bed opnieuw meten</button>
+        </section>
+
+        <section class="panel">
+          <h3>Kalibreren</h3>
+          <p class="dim small">Alleen als er niets geprint wordt en het bed leeg is.</p>
+          <ul class="cal">
+            <li><div><b>Nozzle-temperatuur</b><span>Regelt de nozzle stabieler, op 220 °C. Ongeveer 5 min.</span></div><button class="btn" data-cal="pid-nozzle">Start</button></li>
+            <li><div><b>Bedtemperatuur</b><span>Regelt het bed stabieler, op 60 °C. Ongeveer 10 min.</span></div><button class="btn" data-cal="pid-bed">Start</button></li>
+            <li><div><b>Trillingen X</b><span>Minder rimpels bij snel printen. Maakt veel lawaai.</span></div><button class="btn" data-cal="shaper-x">Start</button></li>
+            <li><div><b>Trillingen Y</b><span>Hetzelfde voor het bed.</span></div><button class="btn" data-cal="shaper-y">Start</button></li>
+          </ul>
+        </section>
+
+        <section class="panel">
+          <div class="row">
+            <div><h3>Filamentsensor</h3><p class="dim small" id="fil-state">–</p></div>
+            <button class="toggle" id="fil-toggle" role="switch" aria-checked="false" aria-label="Pauzeren als het filament op is"><i></i></button>
+          </div>
+        </section>
+
+        <section class="panel">
+          <h3>Printgeschiedenis</h3>
+          <dl class="fs-meta" id="totals"></dl>
+          <ul class="history" id="history"></ul>
+        </section>
+
+        <section class="panel">
+          <h3>Macro's</h3>
+          <div class="chips" id="macros"></div>
+        </section>
+
+        <section class="panel">
+          <h3>Systeem</h3>
+          <dl class="fs-meta" id="sysinfo"></dl>
+          <div class="btn-row">
+            <button class="btn" data-restart="printer.restart">Klipper herstarten</button>
+            <button class="btn" data-restart="printer.firmware_restart">Moederbord herstarten</button>
+          </div>
+        </section>
       </div>
 
       <!-- ---------- BESTANDEN ---------- -->
@@ -210,9 +308,31 @@
     <nav class="tabbar">
       <button data-go="home" class="on"><svg viewBox="0 0 24 24"><path d="M4 20h16"/><path d="M7 20V9h10v11"/><path d="M10 9V4h4v5"/></svg><span>Printer</span></button>
       <button data-go="control"><svg viewBox="0 0 24 24"><path d="M12 3v18M3 12h18"/><path d="m9 6 3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/></svg><span>Bedienen</span></button>
+      <button data-go="tune"><svg viewBox="0 0 24 24"><path d="M5 4v6M5 14v6M12 4v3M12 11v9M19 4v9M19 17v3M3 12h4M10 9h4M17 15h4"/></svg><span>Afstellen</span></button>
       <button data-go="files"><svg viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5"/></svg><span>Bestanden</span></button>
       <button data-go="console"><svg viewBox="0 0 24 24"><path d="m5 16 5-4-5-4M13 18h6"/></svg><span>Console</span></button>
     </nav>
+  </section>
+
+  <!-- ============ 3D GROOT ============ -->
+  <section class="full" id="full-view" hidden role="dialog" aria-modal="true" aria-labelledby="full-name">
+    <header>
+      <div><h2 id="full-name">Model</h2><p class="dim small" id="full-info"></p></div>
+      <button class="icon-btn" id="full-close" aria-label="Sluiten"><svg viewBox="0 0 24 24"><path d="M5 5l14 14M19 5 5 19"/></svg></button>
+    </header>
+    <div class="full-stage">
+      <canvas id="full-canvas" aria-label="3D-model"></canvas>
+      <p class="v-load" id="full-load" hidden></p>
+    </div>
+    <footer>
+      <label class="slider"><span class="s-head"><span id="full-layer">Laag –</span><b id="full-z"></b></span>
+        <input type="range" id="full-range" min="1" max="1" value="1"></label>
+      <div class="btn-row">
+        <button class="btn" id="full-inside" aria-pressed="false">Binnenkant</button>
+        <button class="btn" id="full-reset">Centreren</button>
+        <button class="btn primary" id="full-live">Live volgen</button>
+      </div>
+    </footer>
   </section>
 
   <!-- ============ ONDERSCHUIVERS ============ -->
@@ -241,6 +361,7 @@
       </div>
     </div>
     <dl class="fs-meta" id="fs-meta"></dl>
+    <button class="btn wide" id="fs-view">Bekijk in 3D</button>
     <div class="btn-row">
       <button class="btn" data-close>Annuleren</button>
       <button class="btn primary" id="fs-print">Print starten</button>

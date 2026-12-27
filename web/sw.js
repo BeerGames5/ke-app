@@ -1,8 +1,8 @@
 // Service worker: houdt de app-schil offline beschikbaar.
 // Verhoog VERSION bij elke release zodat iPhones de nieuwe versie ophalen.
-const VERSION = "ke-v2";
+const VERSION = "ke-v3";
 const SHELL = [
-  "./", "index.html", "style.css", "app.js", "config.js", "manifest.webmanifest",
+  "./", "index.html", "style.css", "model.js", "app.js", "tune.js", "config.js", "manifest.webmanifest",
   "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png",
 ];
 

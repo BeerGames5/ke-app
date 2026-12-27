@@ -24,7 +24,12 @@ import time
 import urllib.parse
 import urllib.request
 
-VERSION = "1.1.0"
+try:
+    import ke_model          # 3D-model van gcode (heeft numpy nodig)
+except ImportError:
+    ke_model = None
+
+VERSION = "1.2.0"
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 MAX_FRAME = 8 * 1024 * 1024
 
@@ -33,6 +38,8 @@ BIN_CAMERA = b"\x01"   # + JPEG
 BIN_FILE = b"\x02"     # + 2 bytes headerlengte + JSON-header + bestand
 FILE_EXTS = (".png", ".jpg", ".jpeg")
 MAX_FILE = 1024 * 1024
+MODEL = "@model/"        # pad "@model/<deel>/<bestand.gcode>" vraagt een stuk 3D-model
+MODEL_PART = 192 * 1024
 
 # Notificaties die we niet doorsturen (veel verkeer, niet nodig in de app).
 SKIP_NOTIFY = {"notify_proc_stat_update"}
@@ -43,6 +50,8 @@ DEFAULTS = {
     "moonraker_url": "ws://127.0.0.1:7125/websocket",
     "snapshot_url": "",             # bv. http://127.0.0.1:8080/?action=snapshot
     "cam_fps": 2,
+    "gcodes_dir": "/usr/data/printer_data/gcodes",
+    "model_dir": "/usr/data/ke-bridge/modellen",
     "cafile": "",                   # optioneel eigen CA-bundel
     "log_file": "",
 }
@@ -228,6 +237,8 @@ class Bridge:
         self.next_id = 1
         self.last_relay_rx = 0.0
         self.file_slots = threading.Semaphore(3)
+        self.models = ke_model.Store(cfg["gcodes_dir"], cfg["model_dir"]) if ke_model else None
+        self.model_lock = threading.Lock()
         u = urllib.parse.urlparse(cfg["moonraker_url"])
         self.moon_http = cfg.get("moonraker_http") or "http://%s" % u.netloc
 
@@ -369,6 +380,9 @@ class Bridge:
         """Haalt een klein afbeeldingsbestand (thumbnail) op bij Moonraker en
         stuurt het binair terug naar de app die erom vroeg."""
         client, rid, path = m.get("c"), m.get("id"), str(m.get("path") or "")
+        if path.startswith(MODEL):
+            threading.Thread(target=self.send_model, args=(client, rid, path[len(MODEL):]), daemon=True).start()
+            return
         ok = (path and ".." not in path.split("/") and not path.startswith("/")
               and path.lower().endswith(FILE_EXTS))
         if not ok:
@@ -394,11 +408,32 @@ class Bridge:
 
         threading.Thread(target=work, daemon=True).start()
 
-    def send_file(self, client, rid, data, error):
+    def send_model(self, client, rid, spec):
+        """Stuurt een stuk van het 3D-model. Antwoordt "BEZIG" zolang het model
+        nog gemaakt wordt; de app vraagt het dan later opnieuw."""
+        try:
+            if not self.models:
+                raise ValueError("3D-model is op deze printer niet beschikbaar")
+            part, _, path = spec.partition("/")
+            part = int(part)
+            with self.model_lock:
+                kem = self.models.get(path)
+            size = os.path.getsize(kem)
+            parts = (size + MODEL_PART - 1) // MODEL_PART
+            if not 0 <= part < parts:
+                raise ValueError("Onbekend deel")
+            with open(kem, "rb") as f:
+                f.seek(part * MODEL_PART)
+                self.send_file(client, rid, f.read(MODEL_PART), None, parts=parts, size=size)
+        except Exception as e:
+            busy = ke_model is not None and isinstance(e, ke_model.Busy)
+            self.send_file(client, rid, None, "BEZIG" if busy else str(e))
+
+    def send_file(self, client, rid, data, error, **extra):
         ws = self.relay
         if ws is None:
             return
-        head = json.dumps({"c": client, "id": rid, "error": error}, separators=(",", ":")).encode()
+        head = json.dumps(dict(extra, c=client, id=rid, error=error), separators=(",", ":")).encode()
         try:
             ws.send_binary(BIN_FILE + struct.pack("!H", len(head)) + head + (data or b""))
         except Exception as e:
@@ -441,7 +476,7 @@ class Bridge:
                     ws.close()
                 else:
                     self.send_relay({"t": "ping"})
-            self.fail_pending("Geen antwoord van Moonraker", older_than=120)
+            self.fail_pending("Geen antwoord van Moonraker", older_than=900)   # bed meten of PID duurt minuten
 
     def run(self):
         for target in (self.moon_loop, self.relay_loop, self.cam_loop, self.keepalive_loop):

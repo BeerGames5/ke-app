@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Zet ke-bridge op de printer (vanaf de PC, via SSH-alias "ke").
+# Zet ke-bridge en ke-screen op de printer (vanaf de PC, via SSH-alias "ke").
 # Gebruik (Git Bash):  bash tools/install-bridge.sh [ssh-host]
 # Vereist: bridge/printer_key.txt (zie README) en Moonraker op de printer.
 set -euo pipefail
@@ -17,8 +17,12 @@ ssh -o BatchMode=yes "$HOST" 'wget -q -O - -T 5 http://127.0.0.1:7125/server/inf
 
 echo "» Bestanden kopiëren"
 ssh -o BatchMode=yes "$HOST" 'mkdir -p /usr/data/ke-bridge'
-ssh -o BatchMode=yes "$HOST" 'cat > /usr/data/ke-bridge/ke_bridge.py' < "$ROOT/bridge/ke_bridge.py"
-ssh -o BatchMode=yes "$HOST" 'cat > /etc/init.d/S99ke_bridge && chmod +x /etc/init.d/S99ke_bridge' < "$ROOT/bridge/S99ke_bridge"
+for f in ke_bridge.py ke_model.py ke_screen.py; do
+  ssh -o BatchMode=yes "$HOST" "cat > /usr/data/ke-bridge/$f" < "$ROOT/bridge/$f"
+done
+for f in S99ke_bridge S99ke_screen; do
+  ssh -o BatchMode=yes "$HOST" "cat > /etc/init.d/$f && chmod +x /etc/init.d/$f" < "$ROOT/bridge/$f"
+done
 
 echo "» Configuratie schrijven (sleutel wordt niet getoond)"
 SNAP="${SNAPSHOT_URL:-}"
@@ -34,5 +38,5 @@ node -e '
 ' "$KEYFILE" "$RELAY" "$SNAP" | ssh -o BatchMode=yes "$HOST" 'umask 077; cat > /usr/data/ke-bridge/config.json'
 
 echo "» Syntax controleren en (her)starten"
-ssh -o BatchMode=yes "$HOST" 'python3 -m py_compile /usr/data/ke-bridge/ke_bridge.py && /etc/init.d/S99ke_bridge restart && sleep 4 && /etc/init.d/S99ke_bridge status && tail -n 5 /usr/data/printer_data/logs/ke-bridge.log'
+ssh -o BatchMode=yes "$HOST" 'cd /usr/data/ke-bridge && python3 -m py_compile ke_bridge.py ke_model.py ke_screen.py && /etc/init.d/S99ke_bridge restart && /etc/init.d/S99ke_screen restart && sleep 6 && /etc/init.d/S99ke_bridge status && /etc/init.d/S99ke_screen status && tail -n 5 /usr/data/printer_data/logs/ke-bridge.log && tail -n 3 /usr/data/printer_data/logs/ke-screen.log'
 echo "✓ Klaar"
